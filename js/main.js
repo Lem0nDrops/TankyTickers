@@ -6,11 +6,10 @@
 //         P patrol, H halt, Esc deselect, Space pause, Tab switch crane
 // Touch:  Crane / Command buttons decide what a tap does
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { initPhysics, Game, stars, orderProblem } from './game.js?v=8';
-import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL, RADAR_PAD } from './config.js?v=8';
+import { initPhysics, Game, stars, orderProblem } from './game.js?v=9';
+import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL, RADAR_PAD, REPAIR_PAD } from './config.js?v=9';
 
-export const BUILD = 8;
+export const BUILD = 9;
 const $ = id => document.getElementById(id);
 const canvas = $('cv');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -27,12 +26,12 @@ scene.add(sun, sun.target);
 
 const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 200);
 camera.position.set(W / 2 - 6, 24, D + 12);
-const controls = new OrbitControls(camera, canvas);
-controls.target.set(W / 2 - 2, 0, D / 2); controls.enableDamping = true;
-controls.maxPolarAngle = 1.2; controls.minDistance = 8; controls.maxDistance = 55;
-controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
-controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
-controls.keys = {}; // we handle the keyboard ourselves
+// Fixed-angle camera: it only slides around the map (WASD / arrows, or drag on touch screens)
+const CAM_OFFSET = new THREE.Vector3(0, 20, 14);
+const controls = {
+  target: new THREE.Vector3(W / 2 - 3, 0, D / 2), scale: 1,
+  update() { camera.position.copy(this.target).addScaledVector(CAM_OFFSET, this.scale); camera.lookAt(this.target); },
+};
 
 let game = null, started = false;
 const local = { pid: 0, mode: 'crane', sel: new Set(), patrol: false, groups: [[], [], [], []], hover: null, inspect: null };
@@ -112,7 +111,7 @@ function leftClick(cx, cy, shift) {
 }
 function rightClick(cx, cy, shift) {
   const hit = pickScene(cx, cy); if (!hit) return;
-  if (local.mode === 'cmd') { if (!commandTanks(hit, shift)) showMsg('🎯 Select tanks first: left-click a tank, or Shift+right-drag a box'); return; }
+  if (local.mode === 'cmd') { if (!commandTanks(hit, shift)) showMsg('🎯 Select tanks first: left-click a tank, or drag a box around them'); return; }
   craneAction(hit);
 }
 function touchTap(cx, cy) {
@@ -127,9 +126,14 @@ let down = null;
 const boxEl = $('box');
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('pointerdown', e => {
-  down = { x: e.clientX, y: e.clientY, t: performance.now(), btn: e.button, shift: e.shiftKey, touch: e.pointerType !== 'mouse', box: e.button === 2 && e.shiftKey };
+  down = { x: e.clientX, y: e.clientY, t: performance.now(), btn: e.button, shift: e.shiftKey, touch: e.pointerType !== 'mouse', box: e.pointerType === 'mouse' && (e.button === 0 || e.button === 2), tx: controls.target.x, tz: controls.target.z };
+  canvas.setPointerCapture(e.pointerId);
 });
 addEventListener('pointermove', e => {
+  if (down?.touch) { // touch: drag slides the map
+    const k = camera.position.distanceTo(controls.target) / canvas.clientHeight * 1.2;
+    controls.target.x = down.tx - (e.clientX - down.x) * k; controls.target.z = down.tz - (e.clientY - down.y) * k * 1.3;
+  }
   if (down?.box) {
     const r = canvas.getBoundingClientRect(), x0 = Math.min(down.x, e.clientX) - r.left, y0 = Math.min(down.y, e.clientY) - r.top;
     Object.assign(boxEl.style, { display: Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 ? 'block' : 'none', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - down.x) + 'px', height: Math.abs(e.clientY - down.y) + 'px' });
@@ -142,9 +146,9 @@ addEventListener('pointerup', e => {
   const d = down; down = null; boxEl.style.display = 'none';
   const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
   if (d.touch) { if (moved < 10 && performance.now() - d.t < 600) touchTap(e.clientX, e.clientY); return; }
-  if (d.btn === 0 && moved < 6) leftClick(e.clientX, e.clientY, e.shiftKey);
-  else if (d.btn === 2 && d.box && moved > 8) boxSelect(d.x, d.y, e.clientX, e.clientY);
-  else if (d.btn === 2 && moved < 8) rightClick(e.clientX, e.clientY, e.shiftKey);
+  if (moved > 8 && d.box) boxSelect(d.x, d.y, e.clientX, e.clientY); // left- or right-drag draws a selection box
+  else if (d.btn === 0) leftClick(e.clientX, e.clientY, e.shiftKey);
+  else if (d.btn === 2) rightClick(e.clientX, e.clientY, e.shiftKey);
 });
 function boxSelect(x1, y1, x2, y2) {
   const r = canvas.getBoundingClientRect(), v = new THREE.Vector3(), out = [];
@@ -248,6 +252,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); $('bPause').click(); }
   if (e.code === 'Tab') { e.preventDefault(); $('bPlayer').click(); }
   if (e.code === 'KeyP') setPatrol(!local.patrol);
+  if (e.code === 'KeyF') setMode(local.mode === 'crane' ? 'cmd' : 'crane');
   if (e.code === 'KeyC') setMode('crane');
   if (e.code === 'KeyT') setMode('cmd');
   if (e.code === 'KeyH') $('bStop').click();
@@ -264,20 +269,17 @@ function selectGroup(n, fromKey) {
   const now = performance.now();
   if (lastGroupKey.n === n && now - lastGroupKey.t < 400) { // double-tap: jump the camera to the group
     const cx = list.reduce((s, t) => s + t.x, 0) / list.length, cz = list.reduce((s, t) => s + t.z, 0) / list.length;
-    const off = camera.position.clone().sub(controls.target); controls.target.set(cx, 0, cz); camera.position.copy(controls.target).add(off);
+    controls.target.set(cx, 0, cz);
   }
   lastGroupKey = { n, t: now };
 }
 function panCamera(dt) {
-  const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
-  const right = new THREE.Vector3(-fwd.z, 0, fwd.x), move = new THREE.Vector3();
-  if (keys.has('KeyW') || keys.has('ArrowUp')) move.add(fwd);
-  if (keys.has('KeyS') || keys.has('ArrowDown')) move.sub(fwd);
-  if (keys.has('KeyD') || keys.has('ArrowRight')) move.add(right);
-  if (keys.has('KeyA') || keys.has('ArrowLeft')) move.sub(right);
-  if (move.lengthSq()) { move.normalize().multiplyScalar(dt * (6 + camera.position.distanceTo(controls.target) * 0.3)); controls.target.add(move); camera.position.add(move); }
-  const turn = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
-  if (turn) { const off = camera.position.clone().sub(controls.target).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn * dt * 1.6); camera.position.copy(controls.target).add(off); }
+  let mx = 0, mz = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz -= 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) mz += 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+  if (mx || mz) { const k = dt * 14 * controls.scale / Math.hypot(mx, mz); controls.target.x += mx * k; controls.target.z += mz * k; }
 }
 
 // ---------- buttons ----------
@@ -314,7 +316,7 @@ const bar = (f, col) => `<div class="hp"><i style="width:${Math.max(0, f) * 100}
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 function updateLabels() {
   for (const el of labels.values()) el._seen = false;
-  const zoomedOut = camera.position.distanceTo(controls.target) > 40;
+  const zoomedOut = false;
   for (const e of game.ents.values()) {
     if (e.type === 'tank') label(e.id, V3(e.x, e.y0 + e.topY + 0.5, e.z), (stars(e) ? `<div class="st">${'★'.repeat(stars(e))}</div>` : '') + groupTag(e) + bar(e.hp / e.maxHp, e.team === 'black' ? '#e05a47' : '#7cc46a'));
     else if (e.type === 'receiver') { const t = e.body.translation(); label(e.id, V3(t.x, 3.9, t.z), bar(e.hp / e.maxHp, '#e05a47')); }
@@ -326,6 +328,7 @@ function updateLabels() {
     }
   }
   label('pad', V3(RADAR_PAD.x, 0.7, RADAR_PAD.z), '📡 Radar pad', 'pad');
+  label('rpad', V3(REPAIR_PAD.x, 0.7, REPAIR_PAD.z), '🔧 Repair pad', 'pad rp');
   game.piles.forEach(p => { if (p.members.length > 1 && !p.a.valid) label('pile' + p.members[0].id, V3(p.x + 0.7, p.top + 0.2, p.z), '?', 'q'); });
   for (const [k, el] of labels) if (!el._seen) { el.remove(); labels.delete(k); }
 }
@@ -339,8 +342,8 @@ function hud(dt) {
     const c = game.cranes[local.pid], n = selected().length;
     $('hint').textContent = isTouchUI
       ? (local.mode === 'crane' ? (c.carry ? 'Tap where to drop it' : '🦖 Tap something to grab it') : '🎯 Tap tanks to select, then tap where to go')
-      : local.mode === 'cmd' ? (n ? `🎯 ${n} tank${n > 1 ? 's' : ''} selected · right-click: move / attack · Shift+right-click: queue${local.patrol ? ' · 🔁 PATROL ON' : ''}` : '🎯 Left-click a tank or Shift+right-drag a box to select · press C for the crane')
-      : c.carry ? '🦖 Right-click where to drop it · left-click just moves the crane' : '🦖 Right-click to grab · left-click moves the crane or selects a tank';
+      : local.mode === 'cmd' ? (n ? `🎯 ${n} tank${n > 1 ? 's' : ''} selected · right-click: move / attack · Shift+right-click: queue${local.patrol ? ' · 🔁 PATROL ON' : ''}` : '🎯 Left-click a tank or drag a box to select · F switches to the crane')
+      : c.carry ? '🦖 Right-click where to drop it · left-click just moves the crane' : '🦖 Right-click to grab · left-click moves the crane or selects a tank · F switches modes';
   }
   if ((hudT -= dt) > 0) return; hudT = 0.15;
   const f = game.factory;
@@ -415,7 +418,7 @@ function loop(now) {
     game = new Game(scene); game.onMsg = showMsg;
     window.__game = game; window.__local = local; window.__ui = { leftClick, rightClick, boxSelect, selectGroup, saveGroup, camera, controls };
     resize();
-    if (camera.aspect < 1) { controls.target.set(9, 0, 12); camera.position.set(9, 30, 32); } // portrait phones: start framed on your base
+    if (camera.aspect < 1) { controls.target.set(9, 0, 12); controls.scale = 1.45; } // portrait phones: pulled back, framed on your base
     $('loading').remove(); overlay('intro'); requestAnimationFrame(loop);
   } catch (err) { $('loading').textContent = 'Could not start: ' + err.message; console.error(err); }
 })();

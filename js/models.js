@@ -1,7 +1,7 @@
 // Low-poly models built from primitives. Swap any of these for a loaded .glb later
 // (keep the same size so physics colliders still match).
 import * as THREE from 'three';
-import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=8';
+import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=9';
 
 const matCache = new Map();
 export function mat(color, opts = {}) {
@@ -111,6 +111,15 @@ export function radarPadMesh() {
   const ring = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.06, 6, 40), new THREE.MeshStandardMaterial({ color: 0x2fd0e0, emissive: 0x2fd0e0, emissiveIntensity: 0.9 }));
   ring.rotation.x = Math.PI / 2; ring.position.y = 0.1; g.add(ring);
   for (let k = 0; k < 4; k++) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.5, 6), mat(0x2fd0e0, { emissive: 0x115560 })); const a = k * Math.PI / 2 + Math.PI / 4; post.position.set(Math.cos(a) * 1.3, 0.25, Math.sin(a) * 1.3); g.add(post); }
+  return g;
+}
+export function repairPadMesh(r) {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(r, r + 0.1, 0.08, 32), mat(0x2d3a2a)); base.position.y = 0.04; base.receiveShadow = true; g.add(base);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(r - 0.12, 0.06, 6, 40), new THREE.MeshStandardMaterial({ color: 0x7cf07c, emissive: 0x7cf07c, emissiveIntensity: 0.8 }));
+  ring.rotation.x = Math.PI / 2; ring.position.y = 0.1; g.add(ring);
+  const crossMat = new THREE.MeshStandardMaterial({ color: 0x7cf07c, emissive: 0x3a8a3a });
+  for (const [w, d] of [[1.1, 0.32], [0.32, 1.1]]) { const c = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, d), crossMat); c.position.y = 0.1; g.add(c); }
   return g;
 }
 export function receiverMesh() {

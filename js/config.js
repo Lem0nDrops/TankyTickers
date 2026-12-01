@@ -22,6 +22,7 @@ export const MAP = (() => {
 
 export const FACTORY = { x: 3, z: 9, w: 3, d: 3, h: 1.4, hp: 500 };  // footprint in cells
 export const RADAR_PAD = { x: 7, z: 4.6 };   // destroyed tanks' radars beam back here
+export const REPAIR_PAD = { x: 8, z: 19.5, r: 1.5, rate: 4 }; // your tanks parked here heal (hp per second)
 export const RECEIVERS = [{ x: 28.5, z: 3.5 }, { x: 28.5, z: 19.5 }];
 export const RECEIVER_HP = 260;
 

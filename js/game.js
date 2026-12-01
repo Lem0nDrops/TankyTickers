@@ -4,9 +4,9 @@
 // just send commands and receive snapshots.
 import RAPIER from 'rapier';
 import * as THREE from 'three';
-import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER, LIMITS, RADAR_PAD } from './config.js?v=8';
-import * as M from './models.js?v=8';
-import { makeNav } from './nav.js?v=8';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER, LIMITS, RADAR_PAD, REPAIR_PAD } from './config.js?v=9';
+import * as M from './models.js?v=9';
+import { makeNav } from './nav.js?v=9';
 
 export async function initPhysics() { await RAPIER.init(); }
 
@@ -137,6 +137,7 @@ export class Game {
   }
   buildPad() {
     const m = M.radarPadMesh(); m.position.set(RADAR_PAD.x, 0, RADAR_PAD.z); this.scene.add(m); this.padMesh = m;
+    const rp = M.repairPadMesh(REPAIR_PAD.r); rp.position.set(REPAIR_PAD.x, 0, REPAIR_PAD.z); this.scene.add(rp);
   }
   // Radars can't be destroyed: they beam back to the radar pad to be reused
   isRadar(e) { return e?.type === 'part' && PARTS[e.part].cat === 'radar'; }
@@ -191,11 +192,14 @@ export class Game {
     return this.add({ type: 'wall', team: 'blue', set: false, body: b, mesh: m, hp: WALL.hp, maxHp: WALL.hp, restT: 0, sinkT: 0, hh: h / 2 });
   }
   spawnCrate(x, y, z) { const b = this.dynBody(x, y, z); this.cuboid(b, 0.8, 0.8, 0.8, { density: 0.6 }); return this.add({ type: 'crate', body: b, mesh: M.crateMesh(), sinkT: 0, hh: 0.4 }); }
+  // Boulders don't roll or get pushed: they sit still until the crane moves them
   spawnBoulder(x, y, z) {
-    const b = this.dynBody(x, y, z, { lin: 0.2, ang: 1.5 });
+    const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, 0.42, z).setRotation({ x: 0, y: Math.sin(x * 3), z: 0, w: Math.cos(x * 3) }));
     this.world.createCollider(RAPIER.ColliderDesc.ball(0.45).setDensity(2.5).setFriction(1.2), b);
-    return this.add({ type: 'boulder', body: b, mesh: M.boulderMesh(), sinkT: 0, hh: 0.45, smashT: 0 });
+    return this.add({ type: 'boulder', body: b, mesh: M.boulderMesh(), sinkT: 0, hh: 0.45 });
   }
+  // A load on the crane passes through everything, so picking it up never shoves other things around
+  ghost(e, on) { for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(on ? 0x00010000 : 0xFFFFFFFF); }
 
   // ---------- nav ----------
   rebuildNav() {
@@ -203,6 +207,7 @@ export class Game {
     for (let j = 0; j < D; j++) for (let i = 0; i < W; i++) if (MAP[j][i] === 'R') g[j * W + i] = 1;
     const f = FACTORY; for (let j = f.z; j < f.z + f.d; j++) for (let i = f.x; i < f.x + f.w; i++) g[j * W + i] = 1;
     for (const r of this.list('receiver')) { const t = r.body.translation(); g[Math.floor(t.z) * W + Math.floor(t.x)] = 1; }
+    for (const b of this.list('boulder')) if (!b.held) { const t = b.body.translation(); if (t.y < 1) g[Math.floor(t.z) * W + Math.floor(t.x)] = 1; }
     for (const w of this.list('wall')) if (w.set) {
       const t = w.body.translation(), r = w.body.rotation(); tmpQ.set(r.x, r.y, r.z, r.w);
       const ax = V(1, 0, 0).applyQuaternion(tmpQ), az = V(0, 0, 1).applyQuaternion(tmpQ);
@@ -357,6 +362,8 @@ export class Game {
   attach(c, e) {
     if (e.type === 'part') { if (e.above) e = this.chainTop(e); this.unlink(e); }
     if (e.type === 'wall' && e.set) { e.set = false; e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); this.rebuildNav(); }
+    if (e.type === 'boulder') { e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); }
+    this.ghost(e, true);
     // hold the load upright (keeping its current facing) so it lands flat on a stack
     const r = e.body.rotation(); tmpQ.set(r.x, r.y, r.z, r.w); const fwd = V(0, 0, 1).applyQuaternion(tmpQ);
     const yq = Math.abs(fwd.y) > 0.9 ? new THREE.Quaternion() : yawQuat(Math.atan2(fwd.x, fwd.z));
@@ -364,11 +371,29 @@ export class Game {
     j.setContactsEnabled(false);
     e.body.setAngularDamping(4); e.body.setLinearDamping(1.2); e.held = true; e.restT = 0;
     c.carry = { ent: e, joint: j };
+    if (e.type === 'boulder') this.rebuildNav();
   }
   release(c) {
     const e = c.carry.ent; this.world.removeImpulseJoint(c.carry.joint, true);
     e.body.setAngularDamping(e.type === 'boulder' ? 1.5 : 0.8); e.body.setLinearDamping(e.type === 'boulder' ? 0.2 : 0.3); e.held = false; e.restT = 0;
     e.placed = true; this.lastDropped = e; c.carry = null;
+    this.ghost(e, false);
+    if (e.type === 'boulder') this.placeBoulder(e);
+  }
+  placeBoulder(b) {
+    let t = b.body.translation(), x = t.x, z = t.z, y = 0.42;
+    const F = FACTORY;
+    if (x > F.x && x < F.x + F.w && z > F.z && z < F.z + F.d) y = F.h + 0.42; // into the hopper
+    else for (const tk of this.list('tank')) {
+      const d = Math.hypot(tk.x - x, tk.z - z);
+      if (d < 1.3) {
+        if (tk.team === 'black') { this.damage(tk, 35, null); this.fxBoom(V(x, 1, z), 0.8); this.msg('🪨 Boulder bonk! 35 damage'); }
+        const k = d > 0.01 ? 1.35 / d : 0; x = tk.x + (x - tk.x) * k + (k ? 0 : 1.35); z = tk.z + (z - tk.z) * k; // roll it beside the tank
+      }
+    }
+    b.body.setLinvel({ x: 0, y: 0, z: 0 }, true); b.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    b.body.setBodyType(RAPIER.RigidBodyType.Fixed, true); b.body.setTranslation({ x, y, z }, true);
+    this.rebuildNav();
   }
 
   // ---------- piles -> tanks ----------
@@ -475,6 +500,10 @@ export class Game {
     if (cell === 'w' && tk.dirty) { tk.dirty = false; if (tk.team === 'blue') this.msg('💦 Squeaky clean!'); }
     let sp = st.speed; if (tk.dirty) sp *= st.mudResist ? 0.8 : 0.5; if (cell === 'm') sp *= 0.75;
     if (cell === 'q') { sp *= 0.35; this.damage(tk, 4 * dt, null); if (tk.dead) return; }
+    if (tk.team === 'blue' && tk.hp < tk.maxHp && Math.hypot(tk.x - REPAIR_PAD.x, tk.z - REPAIR_PAD.z) < REPAIR_PAD.r) { // repair pad
+      tk.hp = Math.min(tk.maxHp, tk.hp + REPAIR_PAD.rate * dt); tk.fixT = (tk.fixT || 0) - dt;
+      if (tk.fixT <= 0) { tk.fixT = 0.8; this.fxPuff(V(tk.x + rand(-0.4, 0.4), tk.y0 + tk.topY * 0.7, tk.z + rand(-0.4, 0.4)), 0x7cf07c); }
+    }
     if (tk.team === 'black') this.enemyThink(tk, dt);
     const o = tk.order;
     if (o?.type === 'move') { if (!this.drive(tk, sp, dt)) this.nextOrder(tk); }
@@ -631,11 +660,6 @@ export class Game {
         if (this.cellAt(x, z) === '.' && !this.nav.blocked[Math.floor(z) * W + Math.floor(x)]) { this.spawnCrate(x, 9, z); break; }
       }
     }
-    for (const b of this.list('boulder')) { // dropped boulders squash black tanks
-      b.smashT -= dt; const v = b.body.linvel(); if (v.y > -3.5 || b.smashT > 0) continue;
-      const t = b.body.translation();
-      for (const tk of this.list('tank')) if (tk.team === 'black' && Math.hypot(tk.x - t.x, tk.z - t.z) < 1.3 && t.y < tk.topY + 0.6) { this.damage(tk, 35, null); this.fxBoom(V(t.x, t.y, t.z), 0.8); b.smashT = 1.5; this.msg('🪨 Boulder bonk!'); }
-    }
   }
 
   // ---------- effects ----------
@@ -651,7 +675,7 @@ export class Game {
       } else if (e.body && !e.body.isFixed()) {
         const t = e.body.translation(), r = e.body.rotation();
         e.mesh.position.set(t.x, t.y - (e.sinkT || 0) * 0.15, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w);
-      } else if (e.type === 'wall') { const t = e.body.translation(), r = e.body.rotation(); e.mesh.position.set(t.x, t.y, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
+      } else if (e.type === 'wall' || e.type === 'boulder') { const t = e.body.translation(), r = e.body.rotation(); e.mesh.position.set(t.x, t.y, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
       if (e.spin && e.type === 'part') e.spin.obj.rotation.y += e.spin.speed * dt * 0.3;
       if (e.spinners) for (const sp of e.spinners) sp.obj.rotation.y += sp.speed * dt;
       if (e.type === 'receiver') { const k = 0.5 + 0.5 * Math.sin(this.t * 4); e.mesh.userData.light.intensity = 3 + k * 6; e.mesh.userData.eye.scale.setScalar(0.9 + k * 0.3); }
