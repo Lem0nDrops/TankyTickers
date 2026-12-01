@@ -7,9 +7,10 @@
 // Touch:  Crane / Command buttons decide what a tap does
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { initPhysics, Game, stars, orderProblem } from './game.js';
-import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL } from './config.js';
+import { initPhysics, Game, stars, orderProblem } from './game.js?v=5';
+import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL } from './config.js?v=5';
 
+export const BUILD = 5;
 const $ = id => document.getElementById(id);
 const canvas = $('cv');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -34,7 +35,7 @@ controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIG
 controls.keys = {}; // we handle the keyboard ourselves
 
 let game = null, started = false;
-const local = { pid: 0, mode: 'crane', sel: new Set(), patrol: false, groups: [[], [], [], []] };
+const local = { pid: 0, mode: 'crane', sel: new Set(), patrol: false, groups: [[], [], [], []], hover: null, inspect: null };
 const isTouchUI = matchMedia('(pointer: coarse)').matches;
 document.body.classList.toggle('touch', isTouchUI);
 
@@ -104,18 +105,19 @@ function marker(p, color) { game.fxPuff(new THREE.Vector3(p.x, 0.15, p.z), color
 
 function leftClick(cx, cy, shift) {
   const hit = pickScene(cx, cy); if (!hit) return;
-  if (isMine(hit.ent)) { shift ? toggleSel(hit.ent) : setSel([hit.ent]); return; }
-  if (!shift) setSel([]);
-  game.cmd(local.pid, { t: 'craneMove', x: hit.point.x, z: hit.point.z });
+  if (isMine(hit.ent)) { shift ? toggleSel(hit.ent) : setSel([hit.ent]); setMode('cmd'); return; }
+  if (!shift && local.mode === 'crane') setSel([]);
+  game.cmd(local.pid, { t: 'craneMove', x: hit.point.x, z: hit.point.z }); // left-click never grabs
+  game.fxSnap(new THREE.Vector3(hit.point.x, 0.05, hit.point.z));
 }
 function rightClick(cx, cy, shift) {
   const hit = pickScene(cx, cy); if (!hit) return;
-  if (commandTanks(hit, shift)) return;
+  if (local.mode === 'cmd') { if (!commandTanks(hit, shift)) showMsg('🎯 Select tanks first: left-click a tank, or Shift+right-drag a box'); return; }
   craneAction(hit);
 }
 function touchTap(cx, cy) {
   const hit = pickScene(cx, cy); if (!hit) return;
-  if (local.mode === 'crane') { craneAction(hit); return; }
+  if (local.mode === 'crane') { if (hit.ent) local.inspect = hit.ent; craneAction(hit); return; }
   if (isMine(hit.ent)) { toggleSel(hit.ent); return; }
   if (!commandTanks(hit, false)) showMsg('Tap your tanks to select them, then tap where to go');
 }
@@ -132,7 +134,8 @@ addEventListener('pointermove', e => {
     const r = canvas.getBoundingClientRect(), x0 = Math.min(down.x, e.clientX) - r.left, y0 = Math.min(down.y, e.clientY) - r.top;
     Object.assign(boxEl.style, { display: Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 ? 'block' : 'none', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - down.x) + 'px', height: Math.abs(e.clientY - down.y) + 'px' });
   }
-  if (e.pointerType === 'mouse' && e.target === canvas) hover(e.clientX, e.clientY); else hideTip();
+  if (e.pointerType === 'mouse' && e.target === canvas) hover(e.clientX, e.clientY);
+  else if (!e.target.closest?.('[data-part]')) { hideTip(); local.hover = null; }
 });
 addEventListener('pointerup', e => {
   if (!down || !game || game.over || !started) { down = null; boxEl.style.display = 'none'; return; }
@@ -152,34 +155,76 @@ function boxSelect(x1, y1, x2, y2) {
     const sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height;
     if (sx >= lx && sx <= hx && sy >= ly && sy <= hy) out.push(t);
   }
-  setSel(out); showMsg(out.length ? `Selected ${out.length} tank${out.length > 1 ? 's' : ''}` : 'No tanks in the box');
+  setSel(out); if (out.length) setMode('cmd'); showMsg(out.length ? `Selected ${out.length} tank${out.length > 1 ? 's' : ''}` : 'No tanks in the box');
 }
 
-// ---------- hover tooltip ----------
+// ---------- tags: what is it, and how strong? ----------
+// Shown when hovering things in the world, parts in the HUD, and in the HUD's Inspect panel.
+const weaponDps = p => p.dmg / p.cd * (p.splash ? 1.6 : 1);
+const SCORE = { weapon: weaponDps, engine: p => p.power, radar: p => p.range + (p.hp || 0) / 15, treads: p => p.hp * p.speed, armor: p => p.hp };
+const MAX = {};
+for (const p of Object.values(PARTS)) MAX[p.cat] = Math.max(MAX[p.cat] || 0, SCORE[p.cat](p));
+const statMax = (cat, f) => Math.max(...Object.values(PARTS).filter(p => p.cat === cat).map(f));
+const powerStars = p => Math.max(1, Math.round(SCORE[p.cat](p) / MAX[p.cat] * 5));
+const starRow = n => `<span class="pw">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>`;
+const sbar = (label, v, max, txt, col) => `<div class="sb"><span>${label}</span><div class="sbar"><i style="width:${Math.min(100, v / max * 100)}%;background:${col}"></i></div><em>${txt}</em></div>`;
+function partTag(id, note = '') {
+  const p = PARTS[id], col = CAT_COLOR[p.cat]; let bars = '', notes = [];
+  if (p.cat === 'weapon') {
+    bars = sbar('Damage', p.dmg, statMax('weapon', q => q.dmg), p.dmg, col) + sbar('Range', p.range, statMax('weapon', q => q.range), p.range, col)
+      + sbar('Fire rate', 1 / p.cd, statMax('weapon', q => 1 / q.cd), (1 / p.cd).toFixed(1) + '/s', col) + sbar('⚡ Uses', p.power, 3, p.power, '#ffd34d');
+    if (p.lob) notes.push('Lobs over walls'); if (p.splash) notes.push('Splash damage');
+  } else if (p.cat === 'engine') bars = sbar('⚡ Power', p.power, statMax('engine', q => q.power), p.power, col);
+  else if (p.cat === 'radar') bars = sbar('Range +', p.range, statMax('radar', q => q.range), '+' + p.range, col) + (p.hp ? sbar('Toughness', p.hp, 50, '+' + p.hp, col) : '');
+  else if (p.cat === 'treads') { bars = sbar('Speed', p.speed, statMax('treads', q => q.speed), p.speed, col) + sbar('Toughness', p.hp, statMax('treads', q => q.hp), p.hp, col); if (p.mudResist) notes.push('Grips mud'); }
+  else bars = sbar('Toughness', p.hp, statMax('armor', q => q.hp), '+' + p.hp, col);
+  if (p.black) notes.push('Black-tank part');
+  return `<div class="tag" style="border-color:${col}"><div class="th"><span class="ti">${p.icon}</span><b>${p.name}</b><span class="cat" style="background:${col}">${CAT_NAME[p.cat]}</span></div>
+    <div class="pr">Power ${starRow(powerStars(p))}</div>${bars}${notes.length ? `<div class="nt">${notes.join(' · ')}</div>` : ''}${note}</div>`;
+}
+function tankTag(t) {
+  const st = t.stats, dps = st.weapons.reduce((a, w) => a + weaponDps(w), 0) * (t.team === 'black' ? 0.55 : 1) * (1 + 0.15 * stars(t));
+  const rng = st.weapons.length ? Math.max(...st.weapons.map(w => w.range)) + st.rangeBonus : 0, col = t.team === 'black' ? '#e05a47' : '#8fd47c';
+  const rating = Math.max(1, Math.min(5, Math.round(dps / 4 + t.maxHp / 60)));
+  return `<div class="tag" style="border-color:${col}"><div class="th"><span class="ti">${t.team === 'black' ? '☠️' : '🛡️'}</span><b>${t.team === myTeam() ? 'Your tank' : 'Black tank'}</b> ${'⭐'.repeat(stars(t))}</div>
+    <div class="pr">Power ${starRow(rating)}</div>${sbar('Health', t.hp, t.maxHp, `${Math.ceil(t.hp)}/${Math.ceil(t.maxHp)}`, col)}${sbar('Damage/s', dps, 12, dps.toFixed(1), '#e8443a')}${sbar('Range', rng, 11, rng.toFixed(1), '#2fd0e0')}${sbar('Speed', st.speed, 2.2, st.speed, '#e0a83a')}
+    <div class="nt">${[...t.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => PARTS[p.id].icon).join(' → ')}</div></div>`;
+}
+function simpleTag(icon, name, lines, hp, max) {
+  return `<div class="tag"><div class="th"><span class="ti">${icon}</span><b>${name}</b></div>${hp !== undefined ? sbar('Health', hp, max, `${Math.ceil(hp)}/${max}`, '#8fd47c') : ''}<div class="nt">${lines}</div></div>`;
+}
+function tagFor(e) {
+  if (!e || e.dead) return '';
+  if (e.type === 'part') { const c = game.cranes[local.pid], why = c.carry?.ent.type === 'part' && e !== c.carry.ent ? pileProblem(e, c.carry.ent.part) : null; return partTag(e.part, why ? `<div class="bad">🚫 ${why}</div>` : ''); }
+  if (e.type === 'tank') return tankTag(e);
+  if (e.type === 'wall') return simpleTag('🧱', 'Wall block', e.set ? 'Set solid · stops straight shots' : 'Loose · sets once the crane places it', e.hp, WALL.hp);
+  if (e.type === 'crate') return simpleTag('📦', 'Crate', 'Drop in the factory hopper for 1 fuel');
+  if (e.type === 'boulder') return simpleTag('🪨', 'Boulder', 'Factory fuel, or drop it on a black tank (35 damage)');
+  if (e.type === 'receiver') return simpleTag('📡', 'Receiver', 'Beams in black tanks · destroy both to win', e.hp, e.maxHp);
+  if (e.type === 'factory') return simpleTag('🏭', 'Factory', 'Drop junk in the hopper on top · protect it!', e.hp, e.maxHp);
+  return '';
+}
 let hoverT = 0;
 function hover(cx, cy) {
   const now = performance.now(); if (now - hoverT < 80 || !game) return; hoverT = now;
-  const hit = pickScene(cx, cy), e = hit?.ent, tip = $('tip');
-  let html = '';
-  if (e?.type === 'part') {
-    const p = PARTS[e.part], col = CAT_COLOR[p.cat];
-    const stat = p.cat === 'weapon' ? `💥 ${p.dmg} dmg · 🎯 range ${p.range} · ⚡ uses ${p.power}${p.lob ? ' · lobs over walls' : ''}${p.splash ? ' · splash' : ''}`
-      : p.cat === 'engine' ? `⚡ gives ${p.power} power` : p.cat === 'radar' ? `🎯 +${p.range} range` : p.cat === 'treads' ? `🏃 speed ${p.speed} · ❤️ ${p.hp}${p.mudResist ? ' · grips mud' : ''}` : `❤️ +${p.hp} armor`;
-    const c = game.cranes[local.pid], why = c.carry?.ent.type === 'part' && e !== c.carry.ent ? pileProblem(e, c.carry.ent.part) : null;
-    html = `<b>${p.icon} ${p.name}</b> <span class="cat" style="background:${col}">${CAT_NAME[p.cat]}</span><div>${stat}</div>` + (why ? `<div class="bad">🚫 ${why}</div>` : '');
-  } else if (e?.type === 'tank') {
-    html = `<b>${e.team === myTeam() ? 'Your tank' : 'Black tank'}</b> ${'⭐'.repeat(stars(e))} · ❤️ ${Math.ceil(e.hp)}/${Math.ceil(e.maxHp)}<div>${[...e.parts].sort((a, b) => b.lp[1] - a.lp[1]).map(p => PARTS[p.id].icon).join(' ')}</div>`;
-  } else if (e?.type === 'wall') html = `<b>🧱 Wall block</b> · ❤️ ${Math.ceil(e.hp)}/${WALL.hp}<div>${e.set ? 'Set solid' : 'Loose — sets when the crane places it'}</div>`;
-  else if (e?.type === 'crate') html = '<b>📦 Crate</b><div>Drop in the factory hopper for fuel</div>';
-  else if (e?.type === 'boulder') html = '<b>🪨 Boulder</b><div>Factory fuel, or drop it on a black tank</div>';
-  else if (e?.type === 'receiver') html = `<b>📡 Receiver</b> · ❤️ ${Math.ceil(e.hp)}<div>Destroy both to win</div>`;
-  else if (e?.type === 'factory') html = `<b>🏭 Factory</b> · ❤️ ${Math.ceil(e.hp)}<div>Drop junk in the hopper on top</div>`;
-  if (!html) { hideTip(); return; }
-  tip.innerHTML = html; tip.style.display = 'block';
-  const r = $('wrap').getBoundingClientRect();
-  tip.style.left = Math.min(cx - r.left + 14, r.width - 250) + 'px'; tip.style.top = (cy - r.top + 16) + 'px';
+  const e = pickScene(cx, cy)?.ent; local.hover = e || null;
+  const html = tagFor(e);
+  if (!html || game.paused) { hideTip(); return; }
+  showTip(html, cx, cy);
+}
+function showTip(html, cx, cy) {
+  const tip = $('tip'); if (tip._h !== html) { tip.innerHTML = html; tip._h = html; } tip.style.display = 'block';
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(4, Math.min(cx + 16, innerWidth - w - 6)) + 'px';
+  tip.style.top = (cy + 18 + h > innerHeight ? cy - h - 12 : cy + 18) + 'px';
 }
 function hideTip() { $('tip').style.display = 'none'; }
+// HUD parts (factory queue, selection, inspect) show the same tag on hover
+document.addEventListener('pointerover', e => {
+  const el = e.target.closest?.('[data-part]'); if (!el || e.pointerType !== 'mouse') return;
+  const r = el.getBoundingClientRect(); showTip(partTag(el.dataset.part), r.left, r.bottom - 10);
+});
+document.addEventListener('pointerout', e => { if (e.target.closest?.('[data-part]')) hideTip(); });
 function pileProblem(target, add) {
   const pile = game.piles.find(p => p.members.includes(target));
   return orderProblem(pile ? pile.members.map(m => m.part) : [target.part], add);
@@ -202,6 +247,8 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); $('bPause').click(); }
   if (e.code === 'Tab') { e.preventDefault(); $('bPlayer').click(); }
   if (e.code === 'KeyP') setPatrol(!local.patrol);
+  if (e.code === 'KeyC') setMode('crane');
+  if (e.code === 'KeyT') setMode('cmd');
   if (e.code === 'KeyH') $('bStop').click();
   if (e.code.startsWith('Arrow')) e.preventDefault();
 });
@@ -212,7 +259,7 @@ function selectGroup(n, fromKey) {
   const list = local.groups[n].map(id => game.ents.get(id)).filter(t => t && !t.dead);
   local.groups[n] = list.map(t => t.id);
   if (!list.length) { showMsg(`Group ${n + 1} is empty — select tanks and press Shift+${n + 1} to save it`); return; }
-  setSel(list);
+  setSel(list); setMode('cmd');
   const now = performance.now();
   if (lastGroupKey.n === n && now - lastGroupKey.t < 400) { // double-tap: jump the camera to the group
     const cx = list.reduce((s, t) => s + t.x, 0) / list.length, cz = list.reduce((s, t) => s + t.z, 0) / list.length;
@@ -233,13 +280,14 @@ function panCamera(dt) {
 }
 
 // ---------- buttons ----------
-function setMode(m) { local.mode = m; $('bCrane').classList.toggle('on', m === 'crane'); $('bCmd').classList.toggle('on', m === 'cmd'); }
+function setMode(m) { if (local.mode !== m && game) showMsg(m === 'cmd' ? '🎯 Command Tanks: right-click to move/attack with selected tanks' : '🦖 Crane: right-click to grab and drop'); local.mode = m; $('bCrane').classList.toggle('on', m === 'crane'); $('bCmd').classList.toggle('on', m === 'cmd'); document.body.dataset.mode = m; }
 function setPatrol(on) { local.patrol = on; $('bPatrol').classList.toggle('on', on); if (on) showMsg('🔁 Patrol: right-click a point (Shift+right-click to add more stops)'); }
 $('bCrane').onclick = () => setMode('crane');
 $('bCmd').onclick = () => setMode('cmd');
 $('bPatrol').onclick = () => setPatrol(!local.patrol);
 $('bStop').onclick = () => selected().forEach(t => game.cmd(local.pid, { t: 'stop', tankId: t.id }));
-$('bPause').onclick = () => { if (!game) return; game.paused = !game.paused; $('bPause').textContent = game.paused ? '▶' : '⏸'; };
+function setPaused(p) { if (!game) return; game.paused = p; $('bPause').textContent = p ? '▶ Resume' : '⏸ Pause'; $('bPause').classList.toggle('paused', p); $('paused').style.display = p && started && $('overlay').style.display !== 'flex' ? 'flex' : 'none'; }
+$('bPause').onclick = () => setPaused(!game.paused);
 $('bWall').onclick = () => { if (!game) return; game.cmd(local.pid, { t: 'wallMode', on: !game.factory.wallMode }); };
 $('bPlayer').onclick = () => { local.pid = (local.pid + 1) % PLAYERS.length; $('bPlayer').textContent = `🦖 ${PLAYERS[local.pid].name}`; $('bPlayer').style.borderColor = '#' + PLAYERS[local.pid].color.toString(16).padStart(6, '0'); };
 $('bHelp').onclick = () => overlay('intro');
@@ -289,24 +337,37 @@ function hud(dt) {
     const c = game.cranes[local.pid], n = selected().length;
     $('hint').textContent = isTouchUI
       ? (local.mode === 'crane' ? (c.carry ? 'Tap where to drop it' : '🦖 Tap something to grab it') : '🎯 Tap tanks to select, then tap where to go')
-      : n ? `${n} tank${n > 1 ? 's' : ''} selected · right-click to move/attack · Shift+right-click to queue${local.patrol ? ' · 🔁 PATROL' : ''}`
-      : c.carry ? 'Right-click where to drop it · left-click just moves the crane' : 'Left-click: move crane / select tank · Right-click: grab · Shift+right-drag: box select';
+      : local.mode === 'cmd' ? (n ? `🎯 ${n} tank${n > 1 ? 's' : ''} selected · right-click: move / attack · Shift+right-click: queue${local.patrol ? ' · 🔁 PATROL ON' : ''}` : '🎯 Left-click a tank or Shift+right-drag a box to select · press C for the crane')
+      : c.carry ? '🦖 Right-click where to drop it · left-click just moves the crane' : '🦖 Right-click to grab · left-click moves the crane or selects a tank';
   }
   if ((hudT -= dt) > 0) return; hudT = 0.15;
   const f = game.factory;
-  $('fhp').textContent = Math.max(0, Math.ceil(f.hp));
+  $('fhp').textContent = `${Math.max(0, Math.ceil(f.hp))} / ${f.maxHp}`;
+  $('fhpBar').style.width = Math.max(0, f.hp / f.maxHp * 100) + '%'; $('fhpBar').style.background = f.hp / f.maxHp < 0.35 ? '#e8705f' : '#8fd47c';
   $('fuel').textContent = f.fuel;
-  $('queue').innerHTML = f.wallMode ? 'Making: <span>🧱</span>' : 'Next:' + f.queue.map(p => `<span title="${PARTS[p].name}" style="border-bottom:3px solid ${CAT_COLOR[PARTS[p].cat]}">${PARTS[p].icon}</span>`).join('');
+  $('progBar').style.width = (f.fuel > 0 ? f.prog * 100 : 0) + '%';
+  $('qlabel').textContent = f.wallMode ? 'MAKING' : 'NEXT';
+  const qh = f.wallMode ? '<span title="Wall block">🧱</span>' : f.queue.map(p => `<span data-part="${p}" style="border-bottom-color:${CAT_COLOR[PARTS[p].cat]}">${PARTS[p].icon}</span>`).join('');
+  if ($('queue')._h !== qh) { $('queue').innerHTML = qh; $('queue')._h = qh; }
   $('bWall').classList.toggle('on', f.wallMode); $('bWall').textContent = f.wallMode ? '🧱 Walls' : '⚙️ Parts';
   $('recv').textContent = game.list('receiver').length;
-  $('wave').textContent = `Wave ${game.waveN + 1} in ${Math.ceil(game.waveT)}s`;
+  const wt = Math.max(0, Math.ceil(game.waveT));
+  $('wave').textContent = `${Math.floor(wt / 60)}:${String(wt % 60).padStart(2, '0')}`;
+  $('waveLabel').textContent = `WAVE ${game.waveN + 1} IN`; $('wavePanel').classList.toggle('soon', wt <= 10);
+  $('infoHead').textContent = selected().length ? 'SELECTION' : (game.lastDropped && game.piles.some(p => p.members.includes(game.lastDropped)) ? 'PILE' : 'HOW TO BUILD');
+  $('infoHead').parentElement.classList.toggle('idle', $('infoHead').textContent === 'HOW TO BUILD');
   document.querySelectorAll('.grp').forEach((b, n) => { const k = local.groups[n].filter(id => game.ents.get(id)).length; b.innerHTML = `${n + 1}<small>${k || ''}</small>`; b.classList.toggle('has', k > 0); });
+  // Inspect panel: what you're pointing at, else what the crane carries, else the last thing tapped
+  const c0 = game.cranes[local.pid], insp = [local.hover, c0.carry?.ent, local.inspect].find(e => e && !e.dead && game.ents.has(e.id));
+  const ih = insp ? tagFor(insp) : '<div class="muted">Point at anything to see what it is and how strong it is.</div>';
+  $('inspHead').textContent = insp === local.hover && insp ? 'INSPECT' : insp === c0.carry?.ent && insp ? 'CRANE CARRYING' : 'INSPECT';
+  if ($('inspect')._h !== ih) { $('inspect').innerHTML = ih; $('inspect')._h = ih; }
   const sel = selected(); let html = '';
   if (sel.length === 1) {
     const s = sel[0], st = s.stats, q = s.queue.length;
     html = `<div><b>Tank</b> ${'⭐'.repeat(stars(s))} · ❤️ ${Math.ceil(s.hp)}/${Math.ceil(s.maxHp)} · ⚡ ${st.power}/${st.need} · ${s.order ? (s.order.type === 'patrol' ? '🔁 patrolling' : s.order.type) : 'idle'}${q ? ` (+${q} queued)` : ''} ${s.dirty ? '<span class="bad">· muddy</span>' : ''}</div>${partsRow([...s.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id))}`;
   } else if (sel.length > 1) {
-    html = `<div><b>${sel.length} tanks</b> · ❤️ ${Math.ceil(sel.reduce((a, t) => a + t.hp, 0))} total</div><div class="parts">${sel.map(t => `<span>${'⭐'.repeat(stars(t)) || '·'} ${Math.ceil(t.hp)}❤️</span>`).join('')}</div>`;
+    html = `<div><b>${sel.length} tanks</b> · ❤️ ${Math.ceil(sel.reduce((a, t) => a + t.hp, 0))} total</div><div class="parts">${sel.map(t => `<span>${[...t.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => PARTS[p.id].icon).join('')} ${'⭐'.repeat(stars(t))} ${Math.ceil(t.hp)}❤️</span>`).join('')}</div>`;
   } else {
     const ld = game.lastDropped, pile = ld && game.piles.find(p => p.members.includes(ld));
     if (pile) { const a = pile.a; html = `<div><b>Pile</b> · ${pile.members.length}/${HEIGHT_LIMIT} · ⚡ ${a.power}/${a.need} ${a.valid ? '<span class="good">✓ welding…</span>' : `<span class="bad">✗ ${a.reason}</span>`}</div>${partsRow(pile.members.map(m => m.part))}`; }
@@ -314,17 +375,18 @@ function hud(dt) {
   }
   if ($('info')._h !== html) { $('info').innerHTML = html; $('info')._h = html; }
 }
-const partsRow = ids => `<div class="parts">${ids.map(id => `<span style="border-left:4px solid ${CAT_COLOR[PARTS[id].cat]}">${PARTS[id].icon} ${PARTS[id].name}</span>`).join('')}</div>`;
+const partsRow = ids => `<div class="parts">${ids.map(id => `<span data-part="${id}" style="border-left:4px solid ${CAT_COLOR[PARTS[id].cat]}">${PARTS[id].icon} ${PARTS[id].name}</span>`).join('')}</div>`;
 
 // ---------- overlay ----------
 function overlay(kind) {
   const o = $('overlay'), c = $('card'); o.style.display = 'flex';
-  if (game && started) game.paused = true;
+  if (game && started) { game.paused = true; $('paused').style.display = 'none'; }
   c.innerHTML = kind === 'intro' ? $('introTpl').innerHTML
     : kind === 'win' ? `<h1>Victory! 🏆</h1><p>Both receivers are rubble.</p><p class="muted">Waves survived: ${game.waveN}</p><button class="go" id="go">Play again</button>`
     : `<h1>Factory destroyed 💥</h1><p>The black tanks broke through. Try walling off the factory and building tanks early.</p><p class="muted">Waves survived: ${game.waveN}</p><button class="go" id="go">Try again</button>`;
   if (kind === 'intro' && started) $('go').textContent = 'Back to the game';
-  $('go').onclick = () => { o.style.display = 'none'; if (kind !== 'intro') location.reload(); else { started = true; game.paused = false; $('bPause').textContent = '⏸'; } };
+  if ($('ver')) $('ver').textContent = BUILD;
+  $('go').onclick = () => { o.style.display = 'none'; if (kind !== 'intro') location.reload(); else { started = true; setPaused(false); } };
 }
 
 // ---------- boot ----------

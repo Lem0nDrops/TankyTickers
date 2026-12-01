@@ -12,15 +12,66 @@
 } }
 </script>
 <style>
-:root{--bg:#1b1a17;--panel:#2a2722;--ink:#f3ead8;--muted:#b9ad94;--accent:#e8a33d;--bad:#e8705f;--good:#8fd47c}
-*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#1b1a17;--panel:#2a2722;--panel2:#35302a;--ink:#f3ead8;--muted:#b9ad94;--accent:#e8a33d;--bad:#e8705f;--good:#8fd47c}
+*{box-sizing:border-box;margin:0;padding:0;min-width:0}
 html,body{height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
 #app{display:flex;flex-direction:column;height:100%}
-#top{display:flex;gap:6px;align-items:center;padding:5px 8px;background:var(--panel);border-bottom:2px solid #000;flex-wrap:wrap;font-size:12px}
-.chip{background:#0005;padding:3px 7px;border-radius:6px;white-space:nowrap}
-.chip b{color:var(--accent)}
-#queue span{display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;background:#0006;border-radius:5px;margin-left:2px;font-size:14px}
-#queue span:first-of-type{outline:2px solid var(--accent)}
+button{font:inherit;color:var(--ink);background:#3f3931;border:2px solid #000;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px;white-space:nowrap;min-height:36px}
+button:hover{background:#4c453b}
+button.on{background:var(--accent);color:#1b1a17;font-weight:700}
+.bad{color:var(--bad)} .good{color:var(--good)} .muted{color:var(--muted)}
+
+/* ---- HUD bars ---- */
+.bar{display:flex;gap:8px;padding:6px 8px;background:var(--panel);align-items:stretch}
+#top{border-bottom:2px solid #000}
+#bottom{border-top:2px solid #000}
+.panel{background:var(--panel2);border:1px solid #0008;border-radius:10px;padding:5px 9px;display:flex;flex-direction:column;gap:4px;justify-content:center}
+.ph{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.02em}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.meter{position:relative;width:120px;height:16px;background:#000a;border-radius:8px;overflow:hidden}
+.meter i{position:absolute;inset:0 auto 0 0;background:var(--good);transition:width .2s}
+.meter span{position:relative;display:block;text-align:center;font-size:11px;font-weight:700;line-height:16px;text-shadow:0 1px 2px #000}
+.meter.prog{height:6px;width:100%} .meter.prog i{background:var(--accent)}
+.stat{font-size:12px} .stat b{color:var(--accent);font-size:14px}
+#queue{display:flex;gap:3px}
+#queue span{display:inline-block;width:26px;height:26px;line-height:24px;text-align:center;background:#0006;border-radius:6px;font-size:15px;border-bottom:3px solid transparent}
+#queue span:first-child{outline:2px solid var(--accent)}
+.fac{flex:1 1 auto}
+.wave{flex:0 0 auto;align-items:center;text-align:center;min-width:110px}
+.wave .big{font-size:22px;font-weight:800;line-height:1;color:var(--accent);font-variant-numeric:tabular-nums}
+.wave.soon .big{color:var(--bad)}
+.ctl{flex:0 0 auto;flex-direction:row;align-items:center;gap:6px}
+#bPause{background:var(--accent);color:#1b1a17;font-weight:800;font-size:15px;min-width:100px;min-height:44px}
+#bPause.paused{background:var(--good)}
+.orders{flex:0 0 auto}
+.grp{min-width:38px;position:relative;opacity:.55;padding:6px}
+.grp.has{opacity:1}
+.grp small{position:absolute;right:3px;bottom:0;font-size:9px;color:var(--accent)}
+.selp{flex:1 1 auto;justify-content:flex-start}
+#info{font-size:12px;line-height:1.4;overflow:hidden}
+#info .parts span{display:inline-block;background:#0005;border-radius:4px;padding:1px 5px;margin:2px 3px 0 0;border-left:4px solid transparent}
+.modep{flex:0 0 auto}
+button.mode{font-size:16px;font-weight:800;min-height:50px;padding:8px 16px;border-width:3px}
+#bCrane.on{background:var(--accent);color:#1b1a17}
+#bCmd.on{background:#e8443a;color:#fff}
+body[data-mode=cmd] #bottom{box-shadow:inset 0 3px 0 #e8443a}
+.inspp{flex:0 0 250px;justify-content:flex-start}
+#inspect{font-size:12px}
+#inspect .tag{border:0;padding:0;background:none;box-shadow:none}
+/* item tags (hover popups + inspect panel) */
+.tag{border-left:4px solid #888;padding:2px 0 2px 8px;min-width:210px}
+.tag .th{display:flex;align-items:center;gap:6px;margin-bottom:2px}
+.tag .ti{font-size:18px}
+.tag .cat{color:#111;font-size:10px;font-weight:800;border-radius:4px;padding:1px 5px;margin-left:auto}
+.tag .pr{font-size:11px;color:var(--muted);margin-bottom:3px}
+.tag .pw{color:#ffd34d;letter-spacing:1px;font-size:13px} .tag .pw i{color:#ffffff30;font-style:normal}
+.sb{display:grid;grid-template-columns:70px 1fr 44px;align-items:center;gap:6px;font-size:11px;margin:2px 0}
+.sb span{color:var(--muted)} .sb em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.sbar{height:7px;background:#0008;border-radius:4px;overflow:hidden} .sbar i{display:block;height:100%}
+.tag .nt{font-size:11px;color:var(--ink);margin-top:3px;opacity:.85}
+[data-part]{cursor:help}
+
+/* ---- play area ---- */
 #wrap{flex:1;position:relative;overflow:hidden}
 canvas{display:block;width:100%;height:100%}
 #labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
@@ -29,14 +80,15 @@ canvas{display:block;width:100%;height:100%}
 .lbl .hp i{display:block;height:100%}
 .lbl .st{color:#ffd34d;font-size:12px;text-shadow:0 1px 2px #000;letter-spacing:-1px}
 .lbl.q{background:#fff;color:#b8453a;font-weight:800;border:2px solid #000;border-radius:50%;width:22px;height:22px;line-height:18px;font-size:14px}
+.lbl.pb span{display:inline-block;background:#1b1a17e0;border:2px solid;border-radius:50%;width:26px;height:26px;line-height:22px;font-size:14px;text-align:center}
+.lbl .gt{display:inline-block;background:#e8a33d;color:#1b1a17;font-weight:800;font-size:10px;border-radius:4px;padding:0 4px;margin-bottom:1px}
 #hint{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:#000b;padding:6px 12px;border-radius:8px;font-size:13px;max-width:92%;text-align:center;pointer-events:none;line-height:1.3}
-#bottom{display:flex;gap:6px;align-items:stretch;padding:6px 8px;background:var(--panel);border-top:2px solid #000;min-height:58px}
-button{font:inherit;color:var(--ink);background:#3b362e;border:2px solid #000;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px;white-space:nowrap;min-height:40px}
-button.on{background:var(--accent);color:#1b1a17;font-weight:700}
-#top button{min-height:28px;padding:2px 8px;font-size:12px}
-#info{flex:1;font-size:12px;line-height:1.35;min-width:0;overflow:hidden;padding:0 4px}
-#info .parts span{display:inline-block;background:#0005;border-radius:4px;padding:1px 4px;margin:1px 2px 1px 0}
-.bad{color:var(--bad)} .good{color:var(--good)} .muted{color:var(--muted)}
+#tip{position:fixed;display:none;pointer-events:none;background:#1b1a17f2;border:1px solid #000;border-radius:10px;padding:8px 10px;font-size:12px;width:260px;line-height:1.4;z-index:7;box-shadow:0 6px 18px #0008}
+#box{position:absolute;display:none;border:2px dashed #ffe066;background:#ffe06622;pointer-events:none}
+#paused{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:#0006;pointer-events:none}
+#paused div{background:#000c;border:2px solid var(--accent);border-radius:14px;padding:12px 26px;font-size:26px;font-weight:800;color:var(--accent)}
+#paused small{display:block;font-size:12px;color:var(--muted);font-weight:500;text-align:center;margin-top:4px}
+
 #loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);font-size:18px;z-index:6}
 #overlay{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:5;padding:16px}
 #card{background:var(--panel);border:3px solid #000;border-radius:14px;max-width:580px;width:100%;max-height:100%;overflow:auto;padding:18px 20px;line-height:1.45;font-size:14px}
@@ -44,47 +96,87 @@ button.on{background:var(--accent);color:#1b1a17;font-weight:700}
 #card h2{font-size:15px;margin:12px 0 4px}
 #card ul{padding-left:18px} #card li{margin:3px 0}
 #card .go{display:block;margin:14px auto 0;font-size:17px;padding:10px 28px;background:var(--accent);color:#1b1a17;font-weight:800}
-#info .parts span{border-left:4px solid transparent}
-.lbl.pb span{display:inline-block;background:#1b1a17e0;border:2px solid;border-radius:50%;width:26px;height:26px;line-height:22px;font-size:14px;text-align:center}
-.lbl .gt{display:inline-block;background:#e8a33d;color:#1b1a17;font-weight:800;font-size:10px;border-radius:4px;padding:0 4px;margin-bottom:1px}
-#tip{position:absolute;display:none;pointer-events:none;background:#1b1a17f0;border:1px solid #000;border-radius:8px;padding:6px 9px;font-size:12px;max-width:250px;line-height:1.4;z-index:3}
-#tip .cat{color:#111;font-size:10px;font-weight:800;border-radius:4px;padding:1px 5px;margin-left:4px}
-#box{position:absolute;display:none;border:2px dashed #ffe066;background:#ffe06622;pointer-events:none}
-.grp{min-width:34px;padding:4px 6px;position:relative;opacity:.6}
-.grp.has{opacity:1}
-.grp small{position:absolute;right:3px;bottom:1px;font-size:9px;color:var(--accent)}
-.touchonly{display:none}
-body.touch .touchonly{display:inline-block}
-@media (max-width:700px){#bottom{flex-wrap:wrap}#bottom button{padding:6px 8px;font-size:12px;min-height:36px}#info{font-size:11px;order:10;flex-basis:100%}}
+
+@media (max-width:760px){
+  .bar{flex-wrap:wrap;gap:6px;padding:5px 6px}
+  .fac{flex-basis:100%}
+  .wave{flex:1 1 auto;flex-direction:row;gap:6px;justify-content:center;min-width:0;padding:4px 6px}
+  .wide{display:none}
+  .ph{font-size:9px}
+  .wave .big{font-size:18px}
+  .ctl{flex:0 0 auto;justify-content:flex-end;padding:4px}
+  #bPlayer{padding:6px 8px}
+  .selp{order:-1;flex-basis:100%}
+  .inspp{flex:1 1 100%;order:-2}
+  .selp.idle{display:none}
+  .inspp:has(.muted){display:none}
+  button.mode{font-size:14px;min-height:44px;padding:6px 12px}
+  .meter{width:90px}
+  button{min-height:34px;padding:5px 8px;font-size:12px}
+  #bPause{min-width:84px;min-height:38px}
+}
 </style>
 </head>
 <body>
 <div id="app">
-  <div id="top">
-    <span class="chip">🏭 <b id="fhp">500</b></span>
-    <span class="chip">📦 Fuel <b id="fuel">0</b></span>
-    <span class="chip" id="queue"></span>
-    <button id="bWall" title="Switch the factory between tank parts and wall blocks">⚙️ Parts</button>
-    <span class="chip">📡 <b id="recv">2</b> left</span>
-    <span class="chip" id="wave">Wave 1</span>
-    <button id="bPlayer" title="Switch which crane you control (Tab)" style="border-color:#e8a33d">🦖 Player 1</button>
+  <div id="top" class="bar">
+    <div class="panel fac">
+      <div class="row">
+        <span class="ph">🏭 FACTORY</span>
+        <div class="meter" title="Factory health"><i id="fhpBar" style="width:100%"></i><span id="fhp">500</span></div>
+        <span class="stat">📦 <b id="fuel">0</b> fuel</span>
+        <button id="bWall" title="Switch the factory between tank parts and wall blocks">⚙️ Parts</button>
+      </div>
+      <div class="row"><span class="ph" id="qlabel">NEXT</span><div id="queue"></div><div class="meter prog" style="flex:1;min-width:40px" title="Building"><i id="progBar" style="width:0"></i></div></div>
+    </div>
+    <div class="panel wave" id="wavePanel">
+      <span class="ph" id="waveLabel">WAVE 1 IN</span>
+      <span class="big" id="wave">1:40</span>
+      <span class="stat">📡 <b id="recv">2</b><span class="wide"> receivers left</span></span>
+    </div>
+    <div class="panel ctl">
+      <button id="bPlayer" title="Switch which crane you control (Tab)" style="border-color:#e8a33d">🦖 Player 1</button>
+      <button id="bHelp" title="How to play">❓<span class="wide"> Help</span></button>
+      <button id="bPause" title="Pause (Space)">⏸ Pause</button>
+    </div>
   </div>
-  <div id="wrap"><canvas id="cv"></canvas><div id="labels"></div><div id="box"></div><div id="tip"></div><div id="hint"></div></div>
-  <div id="bottom">
-    <button id="bCrane" class="on touchonly">🦖 Crane</button>
-    <button id="bCmd" class="touchonly">🎯 Command</button>
-    <button id="bPatrol" title="Patrol (P): next right-click sets a patrol route">🔁 Patrol</button>
-    <button id="bStop" title="Halt (H): clear orders for selected tanks">✋</button>
-    <button class="grp" title="Select group 1 · Shift+click or long-press to save">1</button><button class="grp" title="Group 2">2</button><button class="grp" title="Group 3">3</button><button class="grp" title="Group 4">4</button>
-    <div id="info"></div>
-    <button id="bHelp" title="How to play">?</button>
-    <button id="bPause" style="font-size:18px">⏸</button>
+  <div id="wrap"><canvas id="cv"></canvas><div id="labels"></div><div id="box"></div><div id="tip"></div><div id="hint"></div>
+    <div id="paused"><div>⏸ PAUSED<small>Space or Resume to continue</small></div></div></div>
+  <div id="bottom" class="bar">
+    <div class="panel modep">
+      <span class="ph">MODE · C / T</span>
+      <div class="row">
+        <button id="bCrane" class="mode on" title="Crane mode (C): right-click grabs and drops">🦖 Crane</button>
+        <button id="bCmd" class="mode" title="Command Tanks mode (T): right-click moves and attacks">🎯 Command Tanks</button>
+      </div>
+    </div>
+    <div class="panel orders">
+      <span class="ph">ORDERS</span>
+      <div class="row">
+        <button id="bPatrol" title="Patrol (P): next right-click sets a patrol route">🔁 Patrol</button>
+        <button id="bStop" title="Halt (H): clear orders for selected tanks">✋ Halt</button>
+      </div>
+    </div>
+    <div class="panel orders">
+      <span class="ph">GROUPS · Shift+1–4 saves</span>
+      <div class="row">
+        <button class="grp" title="Select group 1 · Shift+click or long-press to save">1</button><button class="grp" title="Group 2">2</button><button class="grp" title="Group 3">3</button><button class="grp" title="Group 4">4</button>
+      </div>
+    </div>
+    <div class="panel inspp">
+      <span class="ph" id="inspHead">INSPECT</span>
+      <div id="inspect"></div>
+    </div>
+    <div class="panel selp">
+      <span class="ph" id="infoHead">SELECTION</span>
+      <div id="info"></div>
+    </div>
   </div>
 </div>
 <div id="loading">Loading physics…</div>
 <div id="overlay"><div id="card"></div></div>
 <template id="introTpl">
-  <h1>Scrap Stackers 3D</h1><div class="muted">Era 1: Stone Age · Milestone 1 prototype</div>
+  <h1>Scrap Stackers 3D</h1><div class="muted">Era 1: Stone Age · Milestone 1 prototype · build <span id="ver"></span></div>
   <p style="margin-top:8px">Black tanks beam in through two glowing <b>receivers</b>. Build tanks from junk and destroy both receivers before they wreck your factory.</p>
   <h2>🔩 Building tanks</h2><ul>
   <li>Parts stack in this order, bottom to top: <b style="color:#e0a83a">Treads</b> → <b style="color:#ff7a1a">Engine</b> → <b style="color:#2fd0e0">Radar</b> → <b style="color:#e8443a">Weapons</b> / <b style="color:#c3ccd4">Armor</b>. Each part wears a band in its color.</li>
@@ -93,17 +185,20 @@ body.touch .touchonly{display:inline-block}
   <li>Grabbing a tank takes it apart and wipes its ⭐ experience.</li>
   <li>Drop crates, boulders or spare parts in the factory hopper for fuel. Flip the factory to <b>🧱 Walls</b> to make wall blocks.</li></ul>
   <h2>🖱️ Mouse</h2><ul>
-  <li><b>Left-click</b> the ground to move the crane, or a tank to select it (Shift adds more). <b>Left-drag</b> turns the camera.</li>
+  <li><b>Left-click</b> only moves the crane, or selects a finished tank (Shift adds more). It never grabs. <b>Left-drag</b> turns the camera.</li>
   <li><b>Right-click</b> to grab or drop with the crane, or to send selected tanks: ground = move, enemy = attack.</li>
   <li><b>Shift + right-click</b> queues orders. <b>Shift + right-drag</b> draws a box to select tanks.</li>
   <li><b>🔁 Patrol</b> (P), then right-click a point: tanks loop between where they are and there. Shift+right-click adds stops.</li></ul>
   <h2>⌨️ Keys</h2><ul>
   <li><b>WASD / arrows</b> move the map, <b>Q / E</b> turn it, wheel zooms.</li>
   <li><b>Shift+1–4</b> saves selected tanks as a group, <b>1–4</b> selects it, press twice to jump there.</li>
-  <li><b>H</b> halts, <b>Esc</b> deselects, <b>Space</b> pauses, <b>Tab</b> switches to Player 2's crane.</li></ul>
-  <h2>📱 Touch</h2><ul><li>Use <b>Crane</b> / <b>Command</b> to choose what a tap does. Drag to turn, pinch to zoom.</li></ul>
+  <li><b>H</b> halts, <b>Esc</b> deselects, <b>Space</b> or <b>⏸ Pause</b> pauses, <b>Tab</b> switches to Player 2's crane.</li></ul>
+  <h2>🔀 Modes</h2><ul><li>The big <b>🦖 Crane</b> and <b>🎯 Command Tanks</b> buttons (or <b>C</b> / <b>T</b>) choose what right-click (or a tap on touch screens) does. Selecting a tank switches to Command Tanks on its own.</li>
+  <li>Point at anything to see a tag with what it is and how strong it is. The same tag shows in the <b>Inspect</b> panel.</li></ul>
+  <h2>📱 Touch</h2><ul><li>Tap does what the current mode says. Drag to turn, pinch to zoom.</li></ul>
   <button class="go" id="go">Start</button>
 </template>
-<script type="module" src="js/main.js"></script>
+
+<script type="module" src="js/main.js?v=5"></script>
 </body>
 </html>

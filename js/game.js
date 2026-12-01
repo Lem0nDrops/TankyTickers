@@ -4,9 +4,9 @@
 // just send commands and receive snapshots.
 import RAPIER from 'rapier';
 import * as THREE from 'three';
-import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER } from './config.js';
-import * as M from './models.js';
-import { makeNav } from './nav.js';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER } from './config.js?v=5';
+import * as M from './models.js?v=5';
+import { makeNav } from './nav.js?v=5';
 
 export async function initPhysics() { await RAPIER.init(); }
 
@@ -194,8 +194,8 @@ export class Game {
     if (c.t === 'craneMove') { if (crane.phase === 'lower') return; crane.target = { mode: 'hover', x: c.x, z: c.z }; crane.phase = 'fly'; return; }
     if (c.t === 'crane') {
       if (crane.carry) {
-        const why = this.stackCheck(crane.carry.ent, c.x, c.z, crane);
-        if (why) { this.msg('🚫 ' + why); return; }
+        const st = this.stackTarget(crane.carry.ent, c.x, c.z, crane);
+        if (st.why) { this.msg('🚫 ' + st.why); return; }
         crane.target = { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return;
       }
       const e = c.entId ? this.ents.get(c.entId) : null;
@@ -237,7 +237,7 @@ export class Game {
     this.world.step();
     for (const t of this.list('tank')) if (!t.dead) this.updateTank(t, dt);
     this.updateProjectiles(dt);
-    this.scanT -= dt; if (this.scanT <= 0) { this.scanT = 0.25; this.scan(0.25); }
+    this.scanT -= dt; if (this.scanT <= 0) { this.scanT = 0.1; this.scan(0.1); }
     this.updateFactory(dt); this.updateSpawns(dt);
   }
 
@@ -252,8 +252,8 @@ export class Game {
       else if (Math.hypot(gx - c.ax, gz - c.az) < 0.08 && Math.hypot(c.vx, c.vz) < 0.8) {
         if (T.mode === 'hover') { c.target = null; c.phase = 'idle'; }
         else {
-          const why = T.mode === 'drop' ? this.stackCheck(c.carry.ent, T.x, T.z, c) : null;
-          if (why) { this.msg('🚫 ' + why); c.target = null; c.phase = 'idle'; }
+          const st = T.mode === 'drop' ? this.stackTarget(c.carry.ent, T.x, T.z, c) : {};
+          if (st.why) { this.msg('🚫 ' + st.why); c.target = null; c.phase = 'idle'; }
           else { c.phase = 'lower'; c.timer = 0; if (T.mode === 'pick' && T.ent.type === 'tank') T.ent = this.unweld(T.ent); }
         }
       }
@@ -282,19 +282,25 @@ export class Game {
     const stiff = c.phase === 'lower' ? 40 : 14, damp = c.phase === 'lower' ? 12 : 6;
     c.magnet.applyImpulse({ x: (-(m.x - c.ax) * stiff - (v.x - c.vx) * damp) * k, y: 0, z: (-(m.z - c.az) * stiff - (v.z - c.vz) * damp) * k }, true);
   }
-  // What's under (x,z)? Used to refuse out-of-order stacking before the crane lowers
-  stackCheck(e, x, z, c) {
-    if (e.type !== 'part') return null;
+  // What's under (x,z)? Used to refuse out-of-order stacking. Returns { why } when refused.
+  stackTarget(e, x, z, c) {
+    if (e.type !== 'part') return {};
     const skip = new Set([c.magnet.handle, e.body.handle]);
     const hit = this.world.castRay(new RAPIER.Ray({ x, y: CRUISE_Y + 2, z }, { x: 0, y: -1, z: 0 }), 20, true, undefined, undefined, undefined, undefined,
       col => !col.isSensor() && !skip.has(col.parent()?.handle));
     const below = hit && this.entOfCollider(hit.collider);
-    if (!below || !['part', 'tank'].includes(below.type)) return null;
-    let ids;
-    if (below.type === 'tank') { if (below.team !== PLAYERS[c.pid].team) return "Can't stack on enemy tanks"; ids = [...below.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id); }
-    else { const pile = this.piles.find(p => p.members.includes(below)); ids = pile ? pile.members.map(m => m.part) : [below.part]; }
-    return orderProblem(ids, e.part);
+    if (!below || !['part', 'tank'].includes(below.type)) return {};
+    if (below.type === 'tank') {
+      if (below.team !== PLAYERS[c.pid].team) return { why: "Can't stack on enemy tanks" };
+      const why = orderProblem([...below.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id), e.part);
+      return why ? { why } : {};
+    }
+    const pile = this.piles.find(p => p.members.includes(below));
+    const ids = pile ? pile.members.map(m => m.part) : [below.part];
+    const why = orderProblem(ids, e.part); return why ? { why } : {};
   }
+  fxSnap(p) { const m = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.75, 24), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, side: THREE.DoubleSide })); m.rotation.x = -Math.PI / 2; m.position.copy(p); this.scene.add(m); this.fx.push({ m, t: 0, life: 0.45, size: 1.2 }); }
+  stackCheck(e, x, z, c) { return this.stackTarget(e, x, z, c).why || null; }
   swing(c) { const m = c.magnet.translation(), v = c.magnet.linvel(); return Math.hypot(m.x - c.ax, m.z - c.az) + 0.3 * Math.hypot(v.x, v.y, v.z); }
   surfaceY(x, z, c) {
     const skip = new Set([c.magnet.handle, c.carry?.ent.body.handle]);
@@ -360,8 +366,10 @@ export class Game {
       if (tk.team !== 'blue' || tk.parts.length >= HEIGHT_LIMIT) continue;
       const topW = tk.y0 + tk.topY;
       for (const p of parts) {
-        const ip = info.get(p); if (p.dead || !ip.upright || !ip.rest || used.has(p)) continue;
-        if (Math.abs(ip.bottom - topW) < 0.15 && Math.hypot(ip.x - tk.x, ip.z - tk.z) < 0.8) { this.appendToTank(tk, p); used.add(p); break; }
+        const ip = info.get(p); if (p.dead || p.held || used.has(p)) continue;
+        const v = p.body.linvel();
+        // joins as soon as it touches the top (so small radars don't let weapons slide off)
+        if (Math.abs(ip.bottom - topW) < 0.3 && Math.hypot(ip.x - tk.x, ip.z - tk.z) < 0.85 && Math.hypot(v.x, v.y, v.z) < 2) { this.appendToTank(tk, p); used.add(p); break; }
       }
     }
     const seen = new Map();
@@ -393,7 +401,8 @@ export class Game {
     const inv = yawQuat(tk.yaw).invert(), t = p.body.translation(), r = p.body.rotation();
     const lp = V(t.x, t.y, t.z).sub(V(tk.x, tk.y0, tk.z)).applyQuaternion(inv), lq = inv.clone().multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w));
     this.remove(p);
-    const part = { id: p.part, lp: [lp.x, lp.y, lp.z], lq: [lq.x, lq.y, lq.z, lq.w], muzzleY: lp.y };
+    const f = V(0, 0, 1).applyQuaternion(lq), lyq = yawQuat(Math.atan2(f.x, f.z));
+    const part = { id: p.part, lp: [lp.x, tk.topY + p.hh, lp.z], lq: [lyq.x, lyq.y, lyq.z, lyq.w], muzzleY: tk.topY + p.hh };
     const before = tk.stats;
     tk.parts.push(part); this.addPartToTank(tk, part);
     const a = analyze(tk.parts.map(q => q.id));

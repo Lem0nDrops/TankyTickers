@@ -28,10 +28,10 @@ export const RECEIVER_HP = 260;
 export const PARTS = {
   logs:     { cat: 'treads', name: 'Log Rollers',     icon: '🪵', size: [1.5, 0.5, 1.2], color: 0x8a5a2b, speed: 2.2, hp: 30 },
   wheels:   { cat: 'treads', name: 'Stone Wheels',    icon: '⚙️', size: [1.4, 0.55, 1.2], color: 0x8d8a80, speed: 1.6, hp: 55, mudResist: true },
-  bellows:  { cat: 'engine', name: 'Bellows',         icon: '💨', size: [1.0, 0.55, 0.9], color: 0xc9772b, power: 2 },
-  raptor:   { cat: 'engine', name: 'Raptor Treadmill', icon: '🦕', size: [1.1, 0.65, 1.0], color: 0x6f9a3a, power: 4 },
-  owl:      { cat: 'radar',  name: 'Lookout Owl',     icon: '🦉', size: [0.6, 0.5, 0.6], color: 0x2f9289, range: 1.5 },
-  totem:    { cat: 'radar',  name: 'Watch Totem',     icon: '🗿', size: [0.6, 0.7, 0.6], color: 0x7a6a55, range: 0, hp: 15 },
+  bellows:  { cat: 'engine', name: 'Bellows',         icon: '💨', size: [1.3, 0.75, 1.1], color: 0xc9772b, power: 2 },
+  raptor:   { cat: 'engine', name: 'Raptor Treadmill', icon: '🦕', size: [1.4, 0.85, 1.15], color: 0x6f9a3a, power: 4 },
+  owl:      { cat: 'radar',  name: 'Lookout Owl',     icon: '🦉', size: [0.42, 0.36, 0.42], color: 0x2f9289, range: 1.5 },
+  totem:    { cat: 'radar',  name: 'Watch Totem',     icon: '🗿', size: [0.42, 0.5, 0.42], color: 0x7a6a55, range: 0, hp: 15 },
   sling:    { cat: 'weapon', name: 'Rock Sling',      icon: '🪨', size: [0.9, 0.45, 0.8], color: 0xb8453a, power: 1, dmg: 5, range: 6, cd: 1.0 },
   spear:    { cat: 'weapon', name: 'Spear Thrower',   icon: '🔱', size: [0.9, 0.45, 0.8], color: 0xa8553a, power: 1, dmg: 9, range: 7, cd: 1.7 },
   boomer:   { cat: 'weapon', name: 'Boomerang Rack',  icon: '🪃', size: [0.9, 0.45, 0.8], color: 0xc0703a, power: 1, dmg: 6, range: 5.5, cd: 0.9 },
@@ -40,8 +40,8 @@ export const PARTS = {
   shell:    { cat: 'armor',  name: 'Turtle Shell',    icon: '🐢', size: [1.3, 0.35, 1.1], color: 0x5f7f4a, hp: 30 },
   // black-tank parts (dropped by enemies, never made by your factory)
   btreads:  { cat: 'treads', name: 'Black Tracks',    icon: '⛓️', size: [1.6, 0.55, 1.3], color: 0x222222, speed: 1.7, hp: 50, mudResist: true, black: true },
-  bengine:  { cat: 'engine', name: 'Black Engine',    icon: '⚡', size: [1.1, 0.6, 1.0], color: 0x2a2a2a, power: 5, black: true },
-  bradar:   { cat: 'radar',  name: 'Black Radar',     icon: '📡', size: [0.7, 0.5, 0.7], color: 0x303030, range: 1.5, black: true },
+  bengine:  { cat: 'engine', name: 'Black Engine',    icon: '⚡', size: [1.45, 0.85, 1.2], color: 0x2a2a2a, power: 5, black: true },
+  bradar:   { cat: 'radar',  name: 'Black Radar',     icon: '📡', size: [0.48, 0.36, 0.48], color: 0x303030, range: 1.5, black: true },
   bcannon:  { cat: 'weapon', name: 'Black Cannon',    icon: '💣', size: [1.0, 0.45, 0.9], color: 0x1c1c1c, power: 2, dmg: 12, range: 6.5, cd: 1.6, black: true },
   plate:    { cat: 'armor',  name: 'Iron Plate',      icon: '🛡️', size: [1.4, 0.3, 1.2], color: 0x555a60, hp: 50, black: true },
 };
