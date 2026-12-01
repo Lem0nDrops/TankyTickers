@@ -1,0 +1,606 @@
+// ===== Scrap Stackers 3D — simulation =====
+// All player actions come in through game.cmd(playerId, command). That's the seam
+// where online co-op/PvP plugs in later: the host runs this sim and other players
+// just send commands and receive snapshots.
+import RAPIER from 'rapier';
+import * as THREE from 'three';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS } from './config.js';
+import * as M from './models.js';
+import { makeNav } from './nav.js';
+
+export async function initPhysics() { await RAPIER.init(); }
+
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const tmpQ = new THREE.Quaternion(), tmpV = new THREE.Vector3();
+const yawQuat = yaw => new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), yaw);
+const wrap = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+const rand = (a, b) => a + Math.random() * (b - a);
+const hdist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const STEP = 1 / 60;
+
+export function analyze(ids) {
+  const ps = ids.map(id => PARTS[id]), by = c => ps.filter(p => p.cat === c);
+  const treads = by('treads'), eng = by('engine'), rad = by('radar'), wep = ps.filter(p => p.cat === 'weapon'), arm = by('armor');
+  const power = eng.reduce((s, p) => s + p.power, 0), need = wep.reduce((s, p) => s + p.power, 0);
+  let reason = null;
+  if (!ps.length) reason = 'Empty';
+  else if (ps[0].cat !== 'treads') reason = 'Treads must go on the bottom';
+  else if (treads.length > 1) reason = 'Only one set of treads allowed';
+  else if (ps.length > HEIGHT_LIMIT) reason = `Too tall (max ${HEIGHT_LIMIT})`;
+  else if (!rad.length) reason = 'Needs a radar to see';
+  else if (need > power) reason = `Needs more engine power (${power}/${need})`;
+  const maxHp = (treads[0]?.hp || 10) + arm.reduce((s, p) => s + p.hp, 0) + rad.reduce((s, p) => s + (p.hp || 0), 0) + 10 * ps.length;
+  return { valid: !reason, reason, power, need, maxHp, speed: treads[0]?.speed || 0, mudResist: !!treads[0]?.mudResist,
+    rangeBonus: Math.max(0, ...rad.map(r => r.range)), weapons: wep };
+}
+export const stars = e => e.xp >= 6 ? 3 : e.xp >= 3 ? 2 : e.xp >= 1 ? 1 : 0;
+
+export class Game {
+  constructor(scene, { mode = 'coop' } = {}) {
+    this.scene = scene; this.mode = mode;
+    this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); this.world.timestep = STEP;
+    this.ents = new Map(); this.byBody = new Map(); this.nextId = 1;
+    this.nav = makeNav(W, D);
+    this.t = 0; this.acc = 0; this.over = null; this.paused = false;
+    this.projs = []; this.fx = [];
+    this.onMsg = () => {};
+    this.era = ERAS[0];
+    this.scanT = 0; this.pileT = new Map(); this.piles = [];
+    this.waveT = BALANCE.firstWave; this.waveN = 0; this.crateT = BALANCE.crateEvery;
+    this.lastDropped = null;
+    this.buildMap(); this.buildFactory(); this.buildReceivers(); this.buildCranes(); this.starterKit();
+    this.rebuildNav();
+  }
+  msg(t) { this.onMsg(t); }
+
+  // ---------- entity plumbing ----------
+  add(ent) {
+    ent.id = this.nextId++; this.ents.set(ent.id, ent);
+    if (ent.body) { ent.body.userData = { id: ent.id }; this.byBody.set(ent.body.handle, ent); }
+    if (ent.mesh) { ent.mesh.traverse(o => o.userData.entId = ent.id); this.scene.add(ent.mesh); }
+    return ent;
+  }
+  remove(ent) {
+    if (ent.dead) return; ent.dead = true;
+    if (ent.body) { this.byBody.delete(ent.body.handle); this.world.removeRigidBody(ent.body); }
+    if (ent.mesh) this.scene.remove(ent.mesh);
+    this.ents.delete(ent.id);
+  }
+  entOfCollider(c) { const b = c.parent(); return b ? this.byBody.get(b.handle) : null; }
+  list(type) { const out = []; for (const e of this.ents.values()) if (e.type === type) out.push(e); return out; }
+  pos(e) { if (e.type === 'tank') return V(e.x, e.y0, e.z); const t = e.body.translation(); return V(t.x, t.y, t.z); }
+  cellAt(x, z) { const i = Math.floor(x), j = Math.floor(z); return (i < 0 || j < 0 || i >= W || j >= D) ? 'R' : MAP[j][i]; }
+
+  dynBody(x, y, z, { lin = 0.3, ang = 0.8 } = {}) {
+    return this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinearDamping(lin).setAngularDamping(ang).setCcdEnabled(true));
+  }
+  cuboid(body, w, h, d, { density = 1, friction = 1, ox = 0, oy = 0, oz = 0, q = null } = {}) {
+    let cd = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setDensity(density).setFriction(friction).setRestitution(0).setTranslation(ox, oy, oz);
+    if (q) cd = cd.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+    return this.world.createCollider(cd, body);
+  }
+
+  // ---------- world ----------
+  buildMap() {
+    const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.cuboid(ground, W + 20, 1, D + 20, { oy: -0.5, ox: W / 2, oz: D / 2 });
+    for (const [x, z, w, d] of [[W / 2, -0.5, W, 1], [W / 2, D + 0.5, W, 1], [-0.5, D / 2, 1, D], [W + 0.5, D / 2, 1, D]])
+      this.cuboid(ground, w, 8, d, { ox: x, oy: 4, oz: z });
+    const gm = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshStandardMaterial({ map: M.groundTexture(), roughness: 1 }));
+    gm.rotation.x = -Math.PI / 2; gm.position.set(W / 2, 0, D / 2); gm.receiveShadow = true; gm.userData.ground = true; this.scene.add(gm);
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(W, 1.2, D), M.mat(0x4a3520)); skirt.position.set(W / 2, -0.61, D / 2); this.scene.add(skirt);
+    this.add({ type: 'ground', body: ground, mesh: null });
+    for (let j = 0; j < D; j++) for (let i = 0; i < W; i++) if (MAP[j][i] === 'R') {
+      const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(i + 0.5, 0.6, j + 0.5));
+      this.cuboid(b, 1, 1.2, 1);
+      const m = M.rockMesh(i * 7 + j); m.position.set(i + 0.5, 0, j + 0.5);
+      this.add({ type: 'rock', body: b, mesh: m });
+    }
+  }
+  buildFactory() {
+    const f = FACTORY, cx = f.x + f.w / 2, cz = f.z + f.d / 2;
+    const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, f.h / 2, cz));
+    this.cuboid(b, f.w, f.h, f.d);
+    const m = M.factoryMesh(); m.position.set(cx, 0, cz);
+    this.factory = this.add({ type: 'factory', team: 'blue', body: b, mesh: m, hp: f.hp, maxHp: f.hp, cx, cz,
+      fuel: BALANCE.startFuel, prog: 0, wallMode: false, queue: Array.from({ length: 4 }, () => this.randPart()) });
+  }
+  buildReceivers() {
+    for (const r of RECEIVERS) {
+      const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(r.x, 1.7, r.z));
+      this.cuboid(b, 1, 3.4, 1);
+      const m = M.receiverMesh(); m.position.set(r.x, 0, r.z);
+      this.add({ type: 'receiver', team: 'black', body: b, mesh: m, hp: RECEIVER_HP, maxHp: RECEIVER_HP });
+    }
+  }
+  buildCranes() {
+    this.cranes = PLAYERS.map((p, k) => {
+      const x = 8 + k * 2, z = 6;
+      const anchor = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, CRUISE_Y, z));
+      const magnet = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, CRUISE_Y - ROPE, z).setLinearDamping(1.2).setAdditionalMass(0.6).lockRotations());
+      this.world.createCollider(RAPIER.ColliderDesc.cuboid(0.27, 0.1, 0.27).setSensor(true), magnet);
+      this.world.createImpulseJoint(RAPIER.JointData.rope(ROPE, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }), anchor, magnet, true);
+      const bird = M.pterodactyl(p.color), mag = M.magnetMesh(p.color);
+      const rope = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(), V()]), new THREE.LineBasicMaterial({ color: 0x2b1a10 }));
+      this.scene.add(bird, mag, rope);
+      return { pid: p.id, team: p.team, anchor, magnet, bird, mag, rope, ax: x, ay: CRUISE_Y, az: z, vx: 0, vz: 0, phase: 'idle', target: null, carry: null, timer: 0, heading: 0 };
+    });
+  }
+  starterKit() {
+    [['logs', 8.5, 11], ['bellows', 8.5, 13.2], ['owl', 7.2, 14.8], ['sling', 10, 12.5]].forEach(([id, x, z]) => this.spawnPart(id, x, PARTS[id].size[1] / 2 + 0.02, z));
+    [[12.5, 10.5], [6.5, 17.5], [13.5, 6.5]].forEach(([x, z]) => this.spawnCrate(x, 0.45, z));
+    [[11.5, 12.5], [16.5, 8.5], [20.5, 9.5], [14.5, 13.5], [23.5, 10.5], [6.5, 5.5]].forEach(([x, z]) => this.spawnBoulder(x, 0.5, z));
+    this.spawnWall(9.5, 0.75, 16.5).placed = true; // one free wall block to try out
+  }
+  randPart() { const e = Object.entries(this.era.pool); let r = Math.random() * e.reduce((s, [, w]) => s + w, 0); for (const [k, w] of e) if ((r -= w) < 0) return k; return e[0][0]; }
+
+  spawnPart(id, x, y, z, q = null) {
+    const p = PARTS[id], [w, h, d] = p.size, b = this.dynBody(x, y, z);
+    if (q) b.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    this.cuboid(b, w, h, d, { density: p.cat === 'treads' ? 3 : 1.2, friction: 1.1 });
+    return this.add({ type: 'part', part: id, body: b, mesh: M.partMesh(id), restT: 0, sinkT: 0, hh: h / 2 });
+  }
+  spawnWall(x, y, z, q = null) {
+    const [w, h, d] = WALL.size, b = this.dynBody(x, y, z);
+    if (q) b.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    this.cuboid(b, w, h, d, { density: 2.5, friction: 1.2 });
+    const m = M.wallMesh(); m.children[0].material = m.children[0].material.clone();
+    return this.add({ type: 'wall', team: 'blue', set: false, body: b, mesh: m, hp: WALL.hp, maxHp: WALL.hp, restT: 0, sinkT: 0, hh: h / 2 });
+  }
+  spawnCrate(x, y, z) { const b = this.dynBody(x, y, z); this.cuboid(b, 0.8, 0.8, 0.8, { density: 0.6 }); return this.add({ type: 'crate', body: b, mesh: M.crateMesh(), sinkT: 0, hh: 0.4 }); }
+  spawnBoulder(x, y, z) {
+    const b = this.dynBody(x, y, z, { lin: 0.2, ang: 1.5 });
+    this.world.createCollider(RAPIER.ColliderDesc.ball(0.45).setDensity(2.5).setFriction(1.2), b);
+    return this.add({ type: 'boulder', body: b, mesh: M.boulderMesh(), sinkT: 0, hh: 0.45, smashT: 0 });
+  }
+
+  // ---------- nav ----------
+  rebuildNav() {
+    const g = this.nav.blocked; g.fill(0);
+    for (let j = 0; j < D; j++) for (let i = 0; i < W; i++) if (MAP[j][i] === 'R') g[j * W + i] = 1;
+    const f = FACTORY; for (let j = f.z; j < f.z + f.d; j++) for (let i = f.x; i < f.x + f.w; i++) g[j * W + i] = 1;
+    for (const r of this.list('receiver')) { const t = r.body.translation(); g[Math.floor(t.z) * W + Math.floor(t.x)] = 1; }
+    for (const w of this.list('wall')) if (w.set) {
+      const t = w.body.translation(), r = w.body.rotation(); tmpQ.set(r.x, r.y, r.z, r.w);
+      const ax = V(1, 0, 0).applyQuaternion(tmpQ), az = V(0, 0, 1).applyQuaternion(tmpQ);
+      const [hw, , hd] = WALL.size.map(s => s / 2);
+      for (let j = Math.floor(t.z - 2); j <= t.z + 2; j++) for (let i = Math.floor(t.x - 2); i <= t.x + 2; i++) {
+        if (i < 0 || j < 0 || i >= W || j >= D) continue;
+        const dx = i + 0.5 - t.x, dz = j + 0.5 - t.z;
+        if (Math.abs(dx * ax.x + dz * ax.z) < hw + 0.35 && Math.abs(dx * az.x + dz * az.z) < hd + 0.35) g[j * W + i] = 1;
+      }
+    }
+    for (const t of this.list('tank')) t.repath = 0;
+  }
+
+  // ---------- commands (the network seam) ----------
+  cmd(pid, c) {
+    if (this.over) return;
+    const crane = this.cranes[pid], team = PLAYERS[pid].team;
+    if (c.t === 'crane') {
+      if (crane.carry) { crane.target = { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return; }
+      const e = c.entId ? this.ents.get(c.entId) : null;
+      if (!e) { this.msg('Tap a part, crate, boulder or wall to grab it'); return; }
+      if (!['part', 'crate', 'boulder', 'wall', 'tank'].includes(e.type) || (e.team && e.team !== team)) { this.msg("The crane can't lift that"); return; }
+      if (this.cranes.some(o => o !== crane && (o.target?.ent === e || o.carry?.ent === e))) { this.msg('The other crane has that one'); return; }
+      crane.target = { mode: 'pick', ent: e }; crane.phase = 'fly';
+    } else if (c.t === 'move' || c.t === 'attack') {
+      const tk = this.ents.get(c.tankId); if (!tk || tk.type !== 'tank' || tk.team !== team) return;
+      if (c.t === 'move') { tk.order = { type: 'move' }; tk.path = this.nav.findPath(tk.x, tk.z, c.x, c.z); }
+      else { const tg = this.ents.get(c.targetId); if (tg && tg.team && tg.team !== team) { tk.order = { type: 'attack', target: tg }; tk.repath = 0; } }
+    } else if (c.t === 'wallMode') { this.factory.wallMode = !!c.on; this.msg(c.on ? '🧱 Factory now makes wall blocks' : '⚙️ Factory now makes tank parts'); }
+  }
+
+  // ---------- main loop ----------
+  update(dt) {
+    if (this.paused || this.over) return;
+    this.acc += Math.min(dt, 0.1);
+    while (this.acc >= STEP) { this.acc -= STEP; this.fixed(STEP); }
+  }
+  fixed(dt) {
+    this.t += dt;
+    for (const c of this.cranes) this.updateCrane(c, dt);
+    this.world.step();
+    for (const t of this.list('tank')) if (!t.dead) this.updateTank(t, dt);
+    this.updateProjectiles(dt);
+    this.scanT -= dt; if (this.scanT <= 0) { this.scanT = 0.25; this.scan(0.25); }
+    this.updateFactory(dt); this.updateSpawns(dt);
+  }
+
+  // ---------- crane ----------
+  updateCrane(c, dt) {
+    const tg = c.target;
+    if (tg?.mode === 'pick' && tg.ent.dead) { c.target = null; c.phase = 'raise'; }
+    let gx = c.ax, gz = c.az, gy = c.ay;
+    if (c.phase === 'fly' && c.target) {
+      const p = c.target.mode === 'pick' ? this.pos(c.target.ent) : c.target;
+      gx = p.x; gz = p.z;
+      if (c.ay < CRUISE_Y - 0.05) { gx = c.ax; gz = c.az; gy = CRUISE_Y; }
+      else if (Math.hypot(gx - c.ax, gz - c.az) < 0.05 && Math.hypot(c.vx, c.vz) < 0.3) {
+        c.phase = 'settle'; c.timer = 0;
+        if (c.target.mode === 'pick' && c.target.ent.type === 'tank') { // take the tank apart, grab the top part
+          const top = this.unweld(c.target.ent); c.target.ent = top;
+        }
+      }
+    } else if (c.phase === 'settle' && c.target) {
+      c.timer += dt; if (c.target.mode === 'pick') { const p = this.pos(c.target.ent); gx = p.x; gz = p.z; }
+      if (this.swing(c) < 0.15 || c.timer > 2) { c.phase = 'lower'; c.timer = 0; }
+    } else if (c.phase === 'lower' && c.target) {
+      c.timer += dt;
+      let goal;
+      if (c.target.mode === 'pick') {
+        const e = c.target.ent, p = this.pos(e); gx = p.x; gz = p.z;
+        goal = p.y + e.hh + 0.12 + ROPE;
+      } else {
+        const surf = this.surfaceY(c.ax, c.az, c);
+        goal = surf + 0.08 + 2 * c.carry.ent.hh + 0.1 + ROPE;
+      }
+      gy = Math.max(goal, 0.6 + ROPE);
+      if (Math.abs(c.ay - gy) < 0.03 && (this.swing(c) < 0.12 || c.timer > 4)) {
+        if (c.target.mode === 'pick') this.attach(c, c.target.ent); else this.release(c);
+        c.target = null; c.phase = 'raise';
+      }
+    } else if (c.phase === 'raise') { gy = CRUISE_Y; if (c.ay >= CRUISE_Y - 0.02) c.phase = 'idle'; }
+    // move anchor: vertical first while low, horizontal at cruise
+    const dy = gy - c.ay; c.ay += Math.sign(dy) * Math.min(Math.abs(dy), 4.5 * dt);
+    const dx = gx - c.ax, dz = gz - c.az, dd = Math.hypot(dx, dz), ACC = 9;
+    const vmax = c.phase === 'fly' ? 7 : 1.5, want = Math.min(vmax, Math.sqrt(2 * ACC * 0.8 * dd));
+    const tvx = dd > 1e-4 ? dx / dd * want : 0, tvz = dd > 1e-4 ? dz / dd * want : 0;
+    const dvx = tvx - c.vx, dvz = tvz - c.vz, dv = Math.hypot(dvx, dvz), lim = ACC * dt;
+    if (dv > lim) { c.vx += dvx / dv * lim; c.vz += dvz / dv * lim; } else { c.vx = tvx; c.vz = tvz; }
+    if (dd < 0.02 && want < 0.2) { c.ax = gx; c.az = gz; c.vx = c.vz = 0; } else { c.ax += c.vx * dt; c.az += c.vz * dt; }
+    if (dd > 0.2) c.heading = Math.atan2(dx, dz);
+    c.anchor.setNextKinematicTranslation({ x: c.ax, y: c.ay, z: c.az });
+    // magnet stabilizer: a gentle pull under the bird so loads can be placed precisely
+    if (c.phase === 'settle' || c.phase === 'lower') {
+      const m = c.magnet.translation(), v = c.magnet.linvel(), k = (c.magnet.mass() + (c.carry ? c.carry.ent.body.mass() : 0)) * dt;
+      c.magnet.applyImpulse({ x: (-(m.x - c.ax) * 8 - v.x * 3) * k, y: 0, z: (-(m.z - c.az) * 8 - v.z * 3) * k }, true);
+    }
+  }
+  swing(c) { const m = c.magnet.translation(), v = c.magnet.linvel(); return Math.hypot(m.x - c.ax, m.z - c.az) + 0.3 * Math.hypot(v.x, v.y, v.z); }
+  surfaceY(x, z, c) {
+    const skip = new Set([c.magnet.handle, c.carry?.ent.body.handle]);
+    const hit = this.world.castRay(new RAPIER.Ray({ x, y: CRUISE_Y + 2, z }, { x: 0, y: -1, z: 0 }), 20, true, undefined, undefined, undefined, undefined,
+      col => !col.isSensor() && !skip.has(col.parent()?.handle));
+    return hit ? CRUISE_Y + 2 - hit.timeOfImpact : 0;
+  }
+  attach(c, e) {
+    if (e.type === 'wall' && e.set) { e.set = false; e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); this.rebuildNav(); }
+    // hold the load upright (keeping its current facing) so it lands flat on a stack
+    const r = e.body.rotation(); tmpQ.set(r.x, r.y, r.z, r.w); const fwd = V(0, 0, 1).applyQuaternion(tmpQ);
+    const yq = Math.abs(fwd.y) > 0.9 ? new THREE.Quaternion() : yawQuat(Math.atan2(fwd.x, fwd.z));
+    const j = this.world.createImpulseJoint(RAPIER.JointData.fixed({ x: 0, y: -0.1, z: 0 }, { x: yq.x, y: yq.y, z: yq.z, w: yq.w }, { x: 0, y: e.hh, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }), c.magnet, e.body, true);
+    j.setContactsEnabled(false);
+    e.body.setAngularDamping(4); e.body.setLinearDamping(1.2); e.held = true; e.restT = 0;
+    c.carry = { ent: e, joint: j };
+  }
+  release(c) {
+    const e = c.carry.ent; this.world.removeImpulseJoint(c.carry.joint, true);
+    e.body.setAngularDamping(e.type === 'boulder' ? 1.5 : 0.8); e.body.setLinearDamping(e.type === 'boulder' ? 0.2 : 0.3); e.held = false; e.restT = 0;
+    e.placed = true; this.lastDropped = e; c.carry = null;
+  }
+
+  // ---------- piles -> tanks ----------
+  scan(dt) {
+    const info = new Map();
+    for (const e of this.ents.values()) {
+      if (e.type !== 'part' && e.type !== 'wall') continue;
+      const t = e.body.translation(), r = e.body.rotation(), lv = e.body.linvel(), av = e.body.angvel();
+      tmpQ.set(r.x, r.y, r.z, r.w); const up = tmpV.set(0, 1, 0).applyQuaternion(tmpQ).y;
+      const rest = Math.hypot(lv.x, lv.y, lv.z) < 0.25 && Math.hypot(av.x, av.y, av.z) < 0.6 && !e.held;
+      info.set(e, { x: t.x, y: t.y, z: t.z, upright: up > 0.85, rest, bottom: t.y - e.hh, top: t.y + e.hh });
+      // walls set solid after sitting still for a second
+      if (e.type === 'wall' && !e.set && e.placed) { e.restT = rest ? e.restT + dt : 0; if (e.restT >= 1) { e.set = true; e.body.setBodyType(RAPIER.RigidBodyType.Fixed, true); this.rebuildNav(); this.fxPuff(V(t.x, t.y - e.hh, t.z), 0x9b9384); } }
+    }
+    // quicksand swallows loose stuff
+    for (const e of [...this.ents.values()]) {
+      if (!['part', 'crate', 'boulder', 'wall'].includes(e.type) || e.held || e.set) continue;
+      const t = e.body.translation();
+      if (this.cellAt(t.x, t.z) === 'q' && t.y < 1) { e.sinkT += dt; if (e.sinkT > 3.5) { this.fxPuff(V(t.x, 0.1, t.z), 0xd6b466); this.remove(e); this.msg('🏜️ Glug… the quicksand swallowed something.'); } }
+      else e.sinkT = 0;
+    }
+    // build piles from grounded parts upward
+    const parts = [...info.keys()].filter(e => e.type === 'part'), used = new Set(), piles = [];
+    parts.sort((a, b) => info.get(a).y - info.get(b).y);
+    for (const b of parts) {
+      const ib = info.get(b);
+      if (used.has(b) || !ib.upright || ib.bottom > 0.15) continue;
+      const mem = [b]; used.add(b);
+      for (let grow = true; grow;) {
+        grow = false;
+        for (const p of parts) {
+          if (used.has(p)) continue; const ip = info.get(p); if (!ip.upright) continue;
+          if (mem.some(m => { const im = info.get(m); return Math.abs(ip.bottom - im.top) < 0.15 && Math.hypot(ip.x - im.x, ip.z - im.z) < 0.55 * Math.max(...PARTS[m.part].size); })) { mem.push(p); used.add(p); grow = true; }
+        }
+      }
+      mem.sort((a, b2) => info.get(a).y - info.get(b2).y);
+      piles.push({ members: mem, a: analyze(mem.map(m => m.part)), rest: mem.every(m => info.get(m).rest), x: ib.x, z: ib.z, top: info.get(mem[mem.length - 1]).top });
+    }
+    this.piles = piles;
+    // parts set on top of one of your tanks join it (keeps its experience)
+    for (const tk of this.list('tank')) {
+      if (tk.team !== 'blue' || tk.parts.length >= HEIGHT_LIMIT) continue;
+      const topW = tk.y0 + tk.topY;
+      for (const p of parts) {
+        const ip = info.get(p); if (p.dead || !ip.upright || !ip.rest || used.has(p)) continue;
+        if (Math.abs(ip.bottom - topW) < 0.15 && Math.hypot(ip.x - tk.x, ip.z - tk.z) < 0.8) { this.appendToTank(tk, p); used.add(p); break; }
+      }
+    }
+    const seen = new Map();
+    for (const p of piles) {
+      if (!p.a.valid || !p.rest) continue;
+      const key = p.members.map(m => m.id).join(','), t = (this.pileT.get(key) || 0) + dt;
+      if (t >= 0.75) this.weld(p.members); else seen.set(key, t);
+    }
+    this.pileT = seen;
+  }
+  weld(members) {
+    const base = members[0], bt = base.body.translation(), br = base.body.rotation();
+    tmpQ.set(br.x, br.y, br.z, br.w); const fwd = V(0, 0, 1).applyQuaternion(tmpQ), yaw = Math.atan2(fwd.x, fwd.z);
+    const tankPos = V(bt.x, base.hh, bt.z), inv = yawQuat(yaw).invert();
+    const parts = members.map(m => {
+      const t = m.body.translation(), r = m.body.rotation();
+      const lp = V(t.x, t.y, t.z).sub(tankPos).applyQuaternion(inv), lq = inv.clone().multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w));
+      return { id: m.part, lp: [lp.x, lp.y, lp.z], lq: [lq.x, lq.y, lq.z, lq.w] };
+    });
+    members.forEach(m => this.remove(m));
+    const tk = this.createTank('blue', parts, bt.x, bt.z, yaw);
+    this.msg('🎉 Tank online! Switch to 🎯 Command to drive it.');
+    this.fxPuff(V(bt.x, 0.2, bt.z), 0xffe7a8);
+    return tk;
+  }
+  appendToTank(tk, p) {
+    const inv = yawQuat(tk.yaw).invert(), t = p.body.translation(), r = p.body.rotation();
+    const lp = V(t.x, t.y, t.z).sub(V(tk.x, tk.y0, tk.z)).applyQuaternion(inv), lq = inv.clone().multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w));
+    this.remove(p);
+    const part = { id: p.part, lp: [lp.x, lp.y, lp.z], lq: [lq.x, lq.y, lq.z, lq.w], muzzleY: lp.y };
+    const before = tk.stats;
+    tk.parts.push(part); this.addPartToTank(tk, part);
+    const a = analyze(tk.parts.map(q => q.id));
+    if (!a.valid) { this.msg('🔧 That part made the tank invalid: ' + a.reason + ' — it falls apart!'); this.unweld(tk); return; }
+    tk.stats = a; tk.hp += a.maxHp - tk.maxHp; tk.maxHp = a.maxHp;
+    const wp = tk.parts.filter(q => PARTS[q.id].cat === 'weapon'); tk.cd = wp.map(() => 0.5); tk.muzzles = wp.map(q => q.muzzleY);
+    this.msg(`🔩 Added ${PARTS[p.part].name} to the tank` + (before.weapons.length < a.weapons.length ? ' — new weapon!' : ''));
+  }
+  addPartToTank(tk, p) {
+    const [w, h, d] = PARTS[p.id].size, lq = new THREE.Quaternion(...p.lq);
+    this.cuboid(tk.body, w, h, d, { ox: p.lp[0], oy: p.lp[1], oz: p.lp[2], q: lq });
+    const pm = M.partMesh(p.id, tk.team === 'black'); pm.position.set(...p.lp); pm.quaternion.copy(lq);
+    pm.traverse(o => o.userData.entId = tk.id); tk.mesh.add(pm);
+    tk.topY = Math.max(tk.topY, p.lp[1] + h / 2); p.muzzleY = p.lp[1];
+  }
+  stackLocal(ids) {
+    let y = -PARTS[ids[0]].size[1] / 2;
+    return ids.map(id => { const h = PARTS[id].size[1]; const c = y + h / 2; y += h; return { id, lp: [0, c, 0], lq: [0, 0, 0, 1] }; });
+  }
+  createTank(team, parts, x, z, yaw, hpMul = 1) {
+    const y0 = PARTS[parts[0].id].size[1] / 2, q = yawQuat(yaw);
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y0, z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }));
+    const mesh = new THREE.Group();
+    const a = analyze(parts.map(p => p.id));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.0, 1.15, 32), new THREE.MeshBasicMaterial({ color: 0xffe066, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = -y0 + 0.03; ring.visible = false; mesh.add(ring);
+    const tk = this.add({ type: 'tank', team, parts: [], body, mesh, ring, x, z, y0, yaw, topY: 0, stats: a, hp: a.maxHp * hpMul, maxHp: a.maxHp * hpMul,
+      xp: 0, dirty: false, path: [], order: null, think: 0, repath: 0, hh: y0, stuckT: 0 });
+    for (const p of parts) { tk.parts.push(p); this.addPartToTank(tk, p); }
+    const wIdx = tk.parts.filter(p => PARTS[p.id].cat === 'weapon');
+    tk.cd = wIdx.map(() => rand(0, 0.6)); tk.muzzles = wIdx.map(p => p.muzzleY);
+    return tk;
+  }
+  unweld(tk) {
+    const q = yawQuat(tk.yaw), base = V(tk.x, tk.y0, tk.z); let top = null, topY = -1;
+    if (tk.xp > 0) this.msg('🔧 Took the tank apart — its experience is gone!');
+    for (const p of tk.parts) {
+      const wp = V(...p.lp).applyQuaternion(q).add(base), wq = q.clone().multiply(new THREE.Quaternion(...p.lq));
+      const e = this.spawnPart(p.id, wp.x, wp.y, wp.z, wq);
+      if (wp.y > topY) { topY = wp.y; top = e; }
+    }
+    this.remove(tk);
+    return top;
+  }
+
+  // ---------- tanks ----------
+  hostiles(team) {
+    const out = [];
+    for (const e of this.ents.values()) {
+      if (e.dead || !e.team || e.team === team) continue;
+      if (e.type === 'tank' || e.type === 'receiver' || e.type === 'factory') out.push(e);
+    }
+    return out;
+  }
+  aimPoint(e) {
+    if (e.type === 'tank') return V(e.x, e.y0 + (e.topY - e.y0) * 0.5, e.z);
+    const t = e.body.translation(); return V(t.x, e.type === 'receiver' ? 1.0 : e.type === 'factory' ? 0.55 : t.y, t.z);
+  }
+  rangeTo(a, e) { const p = this.aimPoint(e); return Math.max(0, Math.hypot(p.x - a.x, p.z - a.z) - (e.type === 'factory' ? 1.5 : e.type === 'receiver' ? 0.5 : 0)); }
+  updateTank(tk, dt) {
+    const st = tk.stats, cell = this.cellAt(tk.x, tk.z);
+    if (cell === 'm' && !tk.dirty) { tk.dirty = true; if (tk.team === 'blue') this.msg('🟤 Muddy tank! It stays slow until it drives through water.'); }
+    if (cell === 'w' && tk.dirty) { tk.dirty = false; if (tk.team === 'blue') this.msg('💦 Squeaky clean!'); }
+    let sp = st.speed; if (tk.dirty) sp *= st.mudResist ? 0.8 : 0.5; if (cell === 'm') sp *= 0.75;
+    if (cell === 'q') { sp *= 0.35; this.damage(tk, 4 * dt, null); if (tk.dead) return; }
+    if (tk.team === 'black') this.enemyThink(tk, dt);
+    const o = tk.order;
+    if (o?.type === 'move') { if (!this.drive(tk, sp, dt)) tk.order = null; }
+    else if (o?.type === 'attack') {
+      const tg = o.target;
+      if (tg.dead) { tk.order = null; tk.path = []; }
+      else {
+        const r = st.weapons.length ? Math.min(...st.weapons.map(w => w.range)) + st.rangeBonus : 1.5;
+        if (this.rangeTo(tk, tg) > r - 0.4) {
+          tk.repath -= dt;
+          if (tk.repath <= 0 || !tk.path.length) { const p = this.aimPoint(tg); tk.path = this.nav.findPath(tk.x, tk.z, p.x, p.z); tk.repath = 1; }
+          if (!this.drive(tk, sp, dt)) tk.stuckT += dt; else tk.stuckT = 0;
+        } else { tk.path = []; tk.stuckT = 0; }
+      }
+    }
+    // keep tanks from overlapping
+    for (const o2 of this.list('tank')) if (o2 !== tk) { const d = Math.hypot(tk.x - o2.x, tk.z - o2.z); if (d > 0.01 && d < 1.3) { tk.x += (tk.x - o2.x) / d * 0.6 * dt; tk.z += (tk.z - o2.z) / d * 0.6 * dt; } }
+    const q = yawQuat(tk.yaw);
+    tk.body.setNextKinematicTranslation({ x: tk.x, y: tk.y0, z: tk.z }); tk.body.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+    // weapons fire on their own
+    st.weapons.forEach((w, k) => {
+      tk.cd[k] -= dt; if (tk.cd[k] > 0) return;
+      const r = w.range + st.rangeBonus;
+      let tg = (o?.type === 'attack' && !o.target.dead && this.rangeTo(tk, o.target) <= r) ? o.target : null;
+      if (!tg) { let bd = Infinity; for (const h of this.hostiles(tk.team)) { const d = this.rangeTo(tk, h) + (h.type === 'tank' ? 0 : 1); if (d <= r + 1 && d < bd && this.rangeTo(tk, h) <= r) { bd = d; tg = h; } } }
+      if (tg) { if (this.fire(tk, w, k, tg)) tk.cd[k] = w.cd; else tk.cd[k] = 0.3; }
+    });
+  }
+  drive(tk, sp, dt) {
+    if (!tk.path.length) return false;
+    const wp = tk.path[0], dx = wp.x - tk.x, dz = wp.z - tk.z, d = Math.hypot(dx, dz);
+    const want = Math.atan2(dx, dz), diff = wrap(want - tk.yaw);
+    tk.yaw = wrap(tk.yaw + Math.max(-3 * dt, Math.min(3 * dt, diff)));
+    if (Math.abs(diff) < 0.7) { const step = sp * dt; if (d <= step) { tk.x = wp.x; tk.z = wp.z; tk.path.shift(); } else { tk.x += dx / d * step; tk.z += dz / d * step; } }
+    return true;
+  }
+  enemyThink(tk, dt) {
+    tk.think -= dt; if (tk.think > 0) return; tk.think = 1;
+    let best = null, bd = 9 + tk.stats.rangeBonus;
+    for (const t of this.list('tank')) if (t.team !== tk.team) { const d = Math.hypot(t.x - tk.x, t.z - tk.z); if (d < bd) { bd = d; best = t; } }
+    if (!best && tk.stuckT > 2) { // boxed in by walls: chew through the nearest one
+      let wd = 12; for (const w of this.list('wall')) if (w.set) { const d = hdist(this.pos(w), tk); if (d < wd) { wd = d; best = w; } }
+    }
+    if (!best) best = this.factory;
+    if (tk.order?.target !== best) { tk.order = { type: 'attack', target: best }; tk.repath = 0; }
+  }
+  fire(tk, w, k, tg) {
+    const mul = (tk.team === 'black' ? BALANCE.enemyDmg : 1) * (1 + 0.15 * stars(tk));
+    const q = yawQuat(tk.yaw), from = V(0, tk.muzzles[k], 0.4).applyQuaternion(q).add(V(tk.x, tk.y0, tk.z)), to = this.aimPoint(tg);
+    let hitEnt = tg, hitPt = to;
+    if (!w.lob) { // straight shots are blocked by whatever is in the way — that's what walls are for
+      const dir = to.clone().sub(from), len = dir.length(); dir.normalize();
+      const hit = this.world.castRay(new RAPIER.Ray(from, dir), len + 0.5, true, undefined, undefined, undefined, tk.body, col => !col.isSensor());
+      if (hit) {
+        const he = this.entOfCollider(hit.collider);
+        if (he && he.team === tk.team && he !== tg) return false;   // don't shoot through friends
+        hitEnt = he; hitPt = from.clone().addScaledVector(dir, hit.timeOfImpact);
+      }
+    }
+    const speed = w.lob ? 9 : 16, dist = from.distanceTo(hitPt);
+    const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(w.lob ? 0.2 : 0.09, 0), M.mat(w.black ? 0x111111 : w.cat === 'weapon' && w.splash ? 0xff7a1a : 0xcfc6b0, { emissive: w.splash ? 0x662200 : 0 }));
+    this.scene.add(mesh);
+    this.projs.push({ mesh, from, to: hitPt, t: 0, dur: dist / speed, lob: !!w.lob, ent: hitEnt, dmg: w.dmg * mul, splash: w.splash || 0, src: tk, team: tk.team });
+    return true;
+  }
+  updateProjectiles(dt) {
+    for (const p of this.projs) {
+      p.t += dt; const k = Math.min(1, p.t / p.dur);
+      p.mesh.position.lerpVectors(p.from, p.to, k); if (p.lob) p.mesh.position.y += Math.sin(k * Math.PI) * Math.min(4, p.dur * 3);
+      if (k < 1) continue;
+      p.done = true; this.scene.remove(p.mesh);
+      this.fxBoom(p.to, p.splash ? p.splash : 0.35);
+      if (p.splash) { for (const e of [...this.ents.values()]) if ((['tank', 'receiver', 'factory'].includes(e.type) && e.team !== p.team) || (e.type === 'wall' && e.team !== p.team)) if (this.aimPoint(e).distanceTo(p.to) < p.splash + 0.6) this.damage(e, p.dmg, p.src); }
+      else if (p.ent && !p.ent.dead) {
+        if (['tank', 'receiver', 'factory'].includes(p.ent.type) || (p.ent.type === 'wall' && p.ent.team !== p.team) || (p.ent.type === 'wall' && p.team === 'black')) this.damage(p.ent, p.dmg, p.src);
+        else if (p.ent.body && p.ent.body.isDynamic()) p.ent.body.applyImpulse(p.to.clone().sub(p.from).normalize().multiplyScalar(0.6), true);
+      }
+    }
+    this.projs = this.projs.filter(p => !p.done);
+  }
+  damage(e, amt, src) {
+    if (e.dead || e.hp === undefined) return;
+    e.hp -= amt; e.hitT = 0.15;
+    if (e.type === 'wall') e.mesh.children[0].material.color.setScalar(0.45 + 0.55 * Math.max(0, e.hp / e.maxHp));
+    if (e.hp <= 0) this.kill(e, src);
+  }
+  kill(e, src) {
+    const p = this.aimPoint(e);
+    if (e.type === 'tank') {
+      this.fxBoom(p, 1.6);
+      const n = e.team === 'black' ? 2 : 1, chance = e.team === 'black' ? 0.65 : 0.5;
+      [...e.parts].sort(() => Math.random() - 0.5).slice(0, n).forEach(pt => { if (Math.random() < chance) { const s = this.spawnPart(pt.id, e.x + rand(-0.4, 0.4), 1.2, e.z + rand(-0.4, 0.4)); s.body.applyImpulse({ x: rand(-1, 1), y: 2, z: rand(-1, 1) }, true); } });
+      this.remove(e);
+      if (e.team === 'black' && src?.type === 'tank' && !src.dead && src.team === 'blue') this.giveXp(src, 1);
+      if (e.team === 'blue') this.msg('💥 One of your tanks was destroyed!');
+    } else if (e.type === 'receiver') {
+      this.fxBoom(p, 3); this.remove(e); this.rebuildNav();
+      if (src?.type === 'tank' && !src.dead) this.giveXp(src, 3);
+      const left = this.list('receiver').length;
+      this.msg(left ? `📡 Receiver destroyed! ${left} to go.` : '📡 All receivers destroyed!');
+      if (!left) this.over = 'win';
+    } else if (e.type === 'factory') { this.fxBoom(p, 4); this.over = 'lose'; }
+    else if (e.type === 'wall') { this.fxPuff(p, 0x9b9384); this.remove(e); this.rebuildNav(); this.msg('🧱 A wall crumbled!'); }
+  }
+  giveXp(tk, n) { const b = stars(tk); tk.xp += n; if (stars(tk) > b) this.msg(`⭐ A tank reached ${'⭐'.repeat(stars(tk))} veteran rank!`); }
+
+  // ---------- factory & spawns ----------
+  updateFactory(dt) {
+    const f = this.factory, F = FACTORY;
+    for (const e of [...this.ents.values()]) { // anything resting in the hopper becomes fuel
+      if (!['part', 'crate', 'boulder', 'wall'].includes(e.type) || e.held || e.set) continue;
+      const t = e.body.translation();
+      if (t.x > F.x && t.x < F.x + F.w && t.z > F.z && t.z < F.z + F.d && t.y > F.h - 0.2) {
+        f.fuel++; this.fxPuff(V(t.x, F.h + 0.4, t.z), 0xffe7a8);
+        this.msg(`📦 Fed a ${e.type === 'part' ? PARTS[e.part].name : e.type} into the factory (+1 fuel)`);
+        this.remove(e);
+      }
+    }
+    if (f.fuel <= 0) { f.prog = 0; return; }
+    f.prog += dt / BALANCE.buildTime;
+    if (f.prog >= 1) {
+      f.prog = 0; f.fuel--;
+      const x = F.x + F.w + 0.8, z = F.z + 1.9;
+      if (f.wallMode) { const w = this.spawnWall(x + 0.4, 0.8, z); w.body.applyImpulse({ x: 3, y: 0, z: 0 }, true); }
+      else { const id = f.queue.shift(); f.queue.push(this.randPart()); const s = this.spawnPart(id, x, 0.8, z); s.body.applyImpulse({ x: 1.2 * s.body.mass(), y: 0, z: 0 }, true); }
+    }
+  }
+  updateSpawns(dt) {
+    this.waveT -= dt;
+    if (this.waveT <= 0) {
+      this.waveN++; this.waveT = BALANCE.waveGap;
+      const live = this.list('receiver'), n = Math.min(4, 1 + Math.floor((this.waveN - 1) / 2));
+      for (let k = 0; k < n && live.length; k++) {
+        const r = live[k % live.length].body.translation();
+        const ids = ['btreads', 'bengine', 'bradar', 'bcannon']; if (this.waveN >= 3 && k % 2 === 0) ids.splice(1, 0, 'plate');
+        const tk = this.createTank('black', this.stackLocal(ids), r.x - 1.6, r.z + (k > 1 ? 1.4 : 0), -Math.PI / 2, BALANCE.enemyHp);
+        this.fxPuff(V(tk.x, 0.5, tk.z), 0xff3030);
+      }
+      this.msg(`⚠️ Wave ${this.waveN}: ${n} black tank${n > 1 ? 's' : ''} beamed in!`);
+    }
+    this.crateT -= dt;
+    if (this.crateT <= 0) {
+      this.crateT = BALANCE.crateEvery;
+      if (this.list('crate').length < 5) for (let tries = 0; tries < 20; tries++) {
+        const x = Math.floor(rand(7, 26)) + 0.5, z = Math.floor(rand(1, D - 1)) + 0.5;
+        if (this.cellAt(x, z) === '.' && !this.nav.blocked[Math.floor(z) * W + Math.floor(x)]) { this.spawnCrate(x, 9, z); break; }
+      }
+    }
+    for (const b of this.list('boulder')) { // dropped boulders squash black tanks
+      b.smashT -= dt; const v = b.body.linvel(); if (v.y > -3.5 || b.smashT > 0) continue;
+      const t = b.body.translation();
+      for (const tk of this.list('tank')) if (tk.team === 'black' && Math.hypot(tk.x - t.x, tk.z - t.z) < 1.3 && t.y < tk.topY + 0.6) { this.damage(tk, 35, null); this.fxBoom(V(t.x, t.y, t.z), 0.8); b.smashT = 1.5; this.msg('🪨 Boulder bonk!'); }
+    }
+  }
+
+  // ---------- effects ----------
+  fxBoom(p, size) { const m = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true })); m.position.copy(p); this.scene.add(m); this.fx.push({ m, t: 0, life: 0.45, size }); }
+  fxPuff(p, color) { const m = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 })); m.position.copy(p); this.scene.add(m); this.fx.push({ m, t: 0, life: 0.7, size: 0.9 }); }
+
+  // ---------- sync three.js with physics ----------
+  render(dt) {
+    for (const e of this.ents.values()) {
+      if (!e.mesh) continue;
+      if (e.type === 'tank') {
+        e.mesh.position.set(e.x, e.y0, e.z); e.mesh.quaternion.copy(yawQuat(e.yaw));
+      } else if (e.body && !e.body.isFixed()) {
+        const t = e.body.translation(), r = e.body.rotation();
+        e.mesh.position.set(t.x, t.y - (e.sinkT || 0) * 0.15, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+      } else if (e.type === 'wall') { const t = e.body.translation(), r = e.body.rotation(); e.mesh.position.set(t.x, t.y, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
+      if (e.type === 'receiver') { const k = 0.5 + 0.5 * Math.sin(this.t * 4); e.mesh.userData.light.intensity = 3 + k * 6; e.mesh.userData.eye.scale.setScalar(0.9 + k * 0.3); }
+      if (e.hitT > 0) e.hitT -= dt;
+    }
+    for (const c of this.cranes) {
+      c.bird.position.set(c.ax, c.ay + 0.35, c.az);
+      c.bird.rotation.y += wrap(c.heading - c.bird.rotation.y) * Math.min(1, dt * 6);
+      const flap = Math.sin(this.t * (c.phase === 'idle' ? 5 : 11)) * 0.45;
+      c.bird.userData.wings[0].rotation.z = flap; c.bird.userData.wings[1].rotation.z = -flap;
+      const m = c.magnet.translation(), mr = c.magnet.rotation();
+      c.mag.position.set(m.x, m.y, m.z); c.mag.quaternion.set(mr.x, mr.y, mr.z, mr.w);
+      const pos = c.rope.geometry.attributes.position; pos.setXYZ(0, c.ax, c.ay, c.az); pos.setXYZ(1, m.x, m.y + 0.1, m.z); pos.needsUpdate = true;
+    }
+    for (const f of this.fx) { f.t += dt; const k = f.t / f.life; f.m.scale.setScalar(f.size * (0.3 + k)); f.m.material.opacity = 1 - k; if (k >= 1) { this.scene.remove(f.m); f.done = true; } }
+    this.fx = this.fx.filter(f => !f.done);
+  }
+}

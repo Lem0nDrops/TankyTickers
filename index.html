@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Scrap Stackers 3D</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+  "rapier": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs"
+} }
+</script>
+<style>
+:root{--bg:#1b1a17;--panel:#2a2722;--ink:#f3ead8;--muted:#b9ad94;--accent:#e8a33d;--bad:#e8705f;--good:#8fd47c}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+#app{display:flex;flex-direction:column;height:100%}
+#top{display:flex;gap:6px;align-items:center;padding:5px 8px;background:var(--panel);border-bottom:2px solid #000;flex-wrap:wrap;font-size:12px}
+.chip{background:#0005;padding:3px 7px;border-radius:6px;white-space:nowrap}
+.chip b{color:var(--accent)}
+#queue span{display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;background:#0006;border-radius:5px;margin-left:2px;font-size:14px}
+#queue span:first-of-type{outline:2px solid var(--accent)}
+#wrap{flex:1;position:relative;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.lbl{position:absolute;left:0;top:0;text-align:center;will-change:transform}
+.lbl .hp{width:46px;height:6px;background:#000a;border-radius:3px;overflow:hidden;margin-top:2px}
+.lbl .hp i{display:block;height:100%}
+.lbl .st{color:#ffd34d;font-size:12px;text-shadow:0 1px 2px #000;letter-spacing:-1px}
+.lbl.q{background:#fff;color:#b8453a;font-weight:800;border:2px solid #000;border-radius:50%;width:22px;height:22px;line-height:18px;font-size:14px}
+#hint{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:#000b;padding:6px 12px;border-radius:8px;font-size:13px;max-width:92%;text-align:center;pointer-events:none;line-height:1.3}
+#bottom{display:flex;gap:6px;align-items:stretch;padding:6px 8px;background:var(--panel);border-top:2px solid #000;min-height:58px}
+button{font:inherit;color:var(--ink);background:#3b362e;border:2px solid #000;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px;white-space:nowrap;min-height:40px}
+button.on{background:var(--accent);color:#1b1a17;font-weight:700}
+#top button{min-height:28px;padding:2px 8px;font-size:12px}
+#info{flex:1;font-size:12px;line-height:1.35;min-width:0;overflow:hidden;padding:0 4px}
+#info .parts span{display:inline-block;background:#0005;border-radius:4px;padding:1px 4px;margin:1px 2px 1px 0}
+.bad{color:var(--bad)} .good{color:var(--good)} .muted{color:var(--muted)}
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);font-size:18px;z-index:6}
+#overlay{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:5;padding:16px}
+#card{background:var(--panel);border:3px solid #000;border-radius:14px;max-width:580px;width:100%;max-height:100%;overflow:auto;padding:18px 20px;line-height:1.45;font-size:14px}
+#card h1{font-size:26px;color:var(--accent);margin-bottom:2px}
+#card h2{font-size:15px;margin:12px 0 4px}
+#card ul{padding-left:18px} #card li{margin:3px 0}
+#card .go{display:block;margin:14px auto 0;font-size:17px;padding:10px 28px;background:var(--accent);color:#1b1a17;font-weight:800}
+@media (max-width:600px){#bottom button{padding:6px 8px;font-size:12px}#info{font-size:11px}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <span class="chip">🏭 <b id="fhp">500</b></span>
+    <span class="chip">📦 Fuel <b id="fuel">0</b></span>
+    <span class="chip" id="queue"></span>
+    <button id="bWall" title="Switch the factory between tank parts and wall blocks">⚙️ Parts</button>
+    <span class="chip">📡 <b id="recv">2</b> left</span>
+    <span class="chip" id="wave">Wave 1</span>
+    <button id="bPlayer" title="Switch which crane you control (Tab)" style="border-color:#e8a33d">🦖 Player 1</button>
+  </div>
+  <div id="wrap"><canvas id="cv"></canvas><div id="labels"></div><div id="hint"></div></div>
+  <div id="bottom">
+    <button id="bCrane" class="on">🦖 Crane</button>
+    <button id="bCmd">🎯 Command</button>
+    <div id="info"></div>
+    <button id="bPause" style="font-size:18px">⏸</button>
+  </div>
+</div>
+<div id="loading">Loading physics…</div>
+<div id="overlay"><div id="card"></div></div>
+<template id="introTpl">
+  <h1>Scrap Stackers 3D</h1><div class="muted">Era 1: Stone Age · Milestone 1 prototype</div>
+  <p style="margin-top:8px">Black tanks beam in through two glowing <b>receivers</b>. Build tanks from junk and destroy both receivers before they wreck your factory.</p>
+  <h2>🦖 Crane</h2><ul>
+  <li>Tap something to grab it with your pterodactyl's magnet, then tap where to drop it. Loads swing, so let them settle!</li>
+  <li>Stack parts into a tower: <b>treads on the bottom</b>, a <b>radar</b>, and an <b>engine</b> with enough ⚡ for the weapons. Max 6. A tidy tower welds into a tank.</li>
+  <li>Drop crates, boulders or spare parts in the factory hopper for fuel.</li>
+  <li>Grabbing a tank takes it apart and wipes its ⭐ experience.</li></ul>
+  <h2>🧱 Walls</h2><ul>
+  <li>Flip the factory to <b>Walls</b> to make wall blocks. A block that sits still for a second sets solid.</li>
+  <li>Walls stop straight shots and block enemy paths. Enemies will try to drive around, then chew through. Catapults lob right over.</li></ul>
+  <h2>🎯 Command</h2><ul>
+  <li>Tap your tank, then tap the ground to move or an enemy to attack. Weapons fire on their own.</li>
+  <li>Mud makes tanks slow until they wash in water. Quicksand hurts and swallows loose stuff.</li>
+  <li>Drop boulders on black tanks for a bonk. Wrecked black tanks drop strong black parts!</li></ul>
+  <h2>🎮 Controls</h2><ul><li>Drag to turn the camera, pinch or scroll to zoom, two fingers or right-drag to pan.</li>
+  <li><b>Player 2</b> button (or Tab) switches to the second crane — a local test of co-op.</li></ul>
+  <button class="go" id="go">Start</button>
+</template>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
