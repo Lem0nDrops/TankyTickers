@@ -4,9 +4,9 @@
 // just send commands and receive snapshots.
 import RAPIER from 'rapier';
 import * as THREE from 'three';
-import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER } from './config.js?v=5';
-import * as M from './models.js?v=5';
-import { makeNav } from './nav.js?v=5';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER, LIMITS, RADAR_PAD } from './config.js?v=7';
+import * as M from './models.js?v=7';
+import { makeNav } from './nav.js?v=7';
 
 export async function initPhysics() { await RAPIER.init(); }
 
@@ -20,16 +20,19 @@ const STEP = 1 / 60;
 
 export function analyze(ids) {
   const ps = ids.map(id => PARTS[id]), by = c => ps.filter(p => p.cat === c);
-  const treads = by('treads'), eng = by('engine'), rad = by('radar'), wep = ps.filter(p => p.cat === 'weapon'), arm = by('armor');
+  const treads = by('treads'), eng = by('engine'), rad = by('radar'), wep = by('weapon'), arm = by('armor');
   const power = eng.reduce((s, p) => s + p.power, 0), need = wep.reduce((s, p) => s + p.power, 0);
   let reason = null;
   if (!ps.length) reason = 'Empty';
   else if (ps[0].cat !== 'treads') reason = 'Treads must go on the bottom';
   else if (treads.length > 1) reason = 'Only one set of treads allowed';
   else if (ps.some((p, i) => i > 0 && RANK[p.cat] < RANK[ps[i - 1].cat])) reason = 'Parts are out of order (' + BUILD_ORDER + ')';
-  else if (ps.length > HEIGHT_LIMIT) reason = `Too tall (max ${HEIGHT_LIMIT})`;
-  else if (!rad.length) reason = 'Needs a radar to see';
+  else if (!eng.length) reason = 'Needs an engine on the treads';
+  else if (eng.length > LIMITS.engine) reason = `Max ${LIMITS.engine} engines`;
+  else if (wep.length + arm.length > LIMITS.weapon) reason = `Max ${LIMITS.weapon} weapons/armor`;
   else if (need > power) reason = `Needs more engine power (${power}/${need})`;
+  else if (!rad.length) reason = 'Add a radar on top to finish it';
+  else if (rad.length > 1 || ps[ps.length - 1].cat !== 'radar') reason = 'The radar goes on top, last';
   const maxHp = (treads[0]?.hp || 10) + arm.reduce((s, p) => s + p.hp, 0) + rad.reduce((s, p) => s + (p.hp || 0), 0) + 10 * ps.length;
   return { valid: !reason, reason, power, need, maxHp, speed: treads[0]?.speed || 0, mudResist: !!treads[0]?.mudResist,
     rangeBonus: Math.max(0, ...rad.map(r => r.range)), weapons: wep };
@@ -38,12 +41,15 @@ export function analyze(ids) {
 export function orderProblem(ids, add) {
   const P = PARTS[add];
   if (!ids.length) return null;
-  if (PARTS[ids[0]].cat !== 'treads') return 'Start a tank with treads on the ground first';
+  const ps = ids.map(i => PARTS[i]), top = ps[ps.length - 1], n = cats => ps.filter(p => cats.includes(p.cat)).length;
+  if (ps[0].cat !== 'treads') return 'Only treads can start a stack — drop it on open ground';
   if (P.cat === 'treads') return 'Treads only go on the ground';
-  if (ids.length >= HEIGHT_LIMIT) return `Height limit is ${HEIGHT_LIMIT} parts`;
-  const top = PARTS[ids[ids.length - 1]];
-  if (RANK[P.cat] < RANK[top.cat]) return `${CAT_NAME[P.cat]} can't go on top of ${CAT_NAME[top.cat].toLowerCase()} — order is ${BUILD_ORDER}`;
-  if (P.cat === 'weapon') { const a = analyze(ids); if (a.need + P.power > a.power) return `Not enough engine ⚡ for the ${P.name} (${a.power}/${a.need + P.power}) — add engines before the radar`; }
+  if (top.cat === 'radar') return 'That tank is finished — the radar goes on last';
+  if (RANK[P.cat] < RANK[top.cat]) return `${CAT_NAME[P.cat]} can't go above ${CAT_NAME[top.cat].toLowerCase()} — order is ${BUILD_ORDER}`;
+  if (P.cat === 'engine' && n(['engine']) >= LIMITS.engine) return `Only ${LIMITS.engine} engines per tank`;
+  if (P.cat !== 'engine' && !n(['engine'])) return 'Put an engine on the treads first';
+  if ((P.cat === 'weapon' || P.cat === 'armor') && n(['weapon', 'armor']) >= LIMITS.weapon) return `Only ${LIMITS.weapon} weapons/armor per tank — add the radar to finish`;
+  if (P.cat === 'weapon') { const a = analyze(ids); if (a.need + P.power > a.power) return `Not enough engine ⚡ for the ${P.name} (${a.power}/${a.need + P.power})`; }
   return null;
 }
 export const stars = e => e.xp >= 6 ? 3 : e.xp >= 3 ? 2 : e.xp >= 1 ? 1 : 0;
@@ -61,7 +67,7 @@ export class Game {
     this.scanT = 0; this.pileT = new Map(); this.piles = [];
     this.waveT = BALANCE.firstWave; this.waveN = 0; this.crateT = BALANCE.crateEvery;
     this.lastDropped = null;
-    this.buildMap(); this.buildFactory(); this.buildReceivers(); this.buildCranes(); this.starterKit();
+    this.buildMap(); this.buildFactory(); this.buildPad(); this.buildReceivers(); this.buildCranes(); this.starterKit();
     this.rebuildNav();
   }
   msg(t) { this.onMsg(t); }
@@ -75,11 +81,22 @@ export class Game {
   }
   remove(ent) {
     if (ent.dead) return; ent.dead = true;
+    if (ent.above) { ent.above.below = null; ent.above.joint = null; ent.above = null; }
+    if (ent.below) { ent.below.above = null; ent.below = null; ent.joint = null; }
     if (ent.body) { this.byBody.delete(ent.body.handle); this.world.removeRigidBody(ent.body); }
     if (ent.mesh) this.scene.remove(ent.mesh);
     this.ents.delete(ent.id);
   }
   entOfCollider(c) { const b = c.parent(); return b ? this.byBody.get(b.handle) : null; }
+  // ----- locked stacks: each snapped part is held to the one below by a fixed joint -----
+  link(below, e) {
+    const j = this.world.createImpulseJoint(RAPIER.JointData.fixed({ x: 0, y: below.hh, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, { x: 0, y: -e.hh, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }), below.body, e.body, true);
+    j.setContactsEnabled(false); e.below = below; e.joint = j; below.above = e;
+  }
+  unlink(e) { if (!e.below) return; if (e.joint) this.world.removeImpulseJoint(e.joint, true); e.below.above = null; e.below = null; e.joint = null; }
+  chainTop(e) { while (e.above && !e.above.dead) e = e.above; return e; }
+  chainBase(e) { while (e.below && !e.below.dead) e = e.below; return e; }
+  chain(base) { const out = [base]; let e = base; while (e.above && !e.above.dead) { e = e.above; out.push(e); } return out; }
   list(type) { const out = []; for (const e of this.ents.values()) if (e.type === type) out.push(e); return out; }
   pos(e) { if (e.type === 'tank') return V(e.x, e.y0, e.z); const t = e.body.translation(); return V(t.x, t.y, t.z); }
   cellAt(x, z) { const i = Math.floor(x), j = Math.floor(z); return (i < 0 || j < 0 || i >= W || j >= D) ? 'R' : MAP[j][i]; }
@@ -118,6 +135,18 @@ export class Game {
     this.factory = this.add({ type: 'factory', team: 'blue', body: b, mesh: m, hp: f.hp, maxHp: f.hp, cx, cz,
       fuel: BALANCE.startFuel, prog: 0, wallMode: false, queue: Array.from({ length: 4 }, () => this.randPart()) });
   }
+  buildPad() {
+    const m = M.radarPadMesh(); m.position.set(RADAR_PAD.x, 0, RADAR_PAD.z); this.scene.add(m); this.padMesh = m;
+  }
+  // Radars can't be destroyed: they beam back to the radar pad to be reused
+  isRadar(e) { return e?.type === 'part' && PARTS[e.part].cat === 'radar'; }
+  returnRadar(id, from) {
+    const offs = [[0, 0], [0.75, 0], [-0.75, 0], [0, 0.75], [0, -0.75], [0.75, 0.75], [-0.75, 0.75], [0.75, -0.75], [-0.75, -0.75]];
+    let spot = offs.map(([dx, dz]) => ({ x: RADAR_PAD.x + dx, z: RADAR_PAD.z + dz })).find(p => ![...this.ents.values()].some(e => e.type === 'part' && hdist(this.pos(e), p) < 0.4)) || { x: RADAR_PAD.x + rand(-1, 1), z: RADAR_PAD.z + rand(-1, 1) };
+    if (from) this.fxPuff(from, 0x2fd0e0);
+    this.fxPuff(V(spot.x, 0.3, spot.z), 0x2fd0e0);
+    return this.spawnPart(id, spot.x, 0.6, spot.z);
+  }
   buildReceivers() {
     for (const r of RECEIVERS) {
       const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(r.x, 1.7, r.z));
@@ -140,9 +169,9 @@ export class Game {
     });
   }
   starterKit() {
-    [['logs', 8.5, 11], ['bellows', 8.5, 13.2], ['owl', 7.2, 14.8], ['sling', 10, 12.5]].forEach(([id, x, z]) => this.spawnPart(id, x, PARTS[id].size[1] / 2 + 0.02, z));
+    [['logs', 10, 13], ['bellows', 8, 14.4], ['owl', 7.2, 16.2], ['sling', 12.8, 14.6]].forEach(([id, x, z]) => this.spawnPart(id, x, PARTS[id].size[1] / 2 + 0.02, z));
     [[12.5, 10.5], [6.5, 17.5], [13.5, 6.5]].forEach(([x, z]) => this.spawnCrate(x, 0.45, z));
-    [[11.5, 12.5], [16.5, 8.5], [20.5, 9.5], [14.5, 13.5], [23.5, 10.5], [6.5, 5.5]].forEach(([x, z]) => this.spawnBoulder(x, 0.5, z));
+    [[11.5, 12.5], [16.5, 8.5], [20.5, 9.5], [14.5, 13.5], [23.5, 10.5], [13.5, 17.5]].forEach(([x, z]) => this.spawnBoulder(x, 0.5, z));
     this.spawnWall(9.5, 0.75, 16.5).placed = true; // one free wall block to try out
   }
   randPart() { const e = Object.entries(this.era.pool); let r = Math.random() * e.reduce((s, [, w]) => s + w, 0); for (const [k, w] of e) if ((r -= w) < 0) return k; return e[0][0]; }
@@ -196,10 +225,11 @@ export class Game {
       if (crane.carry) {
         const st = this.stackTarget(crane.carry.ent, c.x, c.z, crane);
         if (st.why) { this.msg('🚫 ' + st.why); return; }
-        crane.target = { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return;
+        crane.target = st.snap ? { mode: 'drop', x: st.snap.x, z: st.snap.z, snap: true } : { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return;
       }
-      const e = c.entId ? this.ents.get(c.entId) : null;
+      let e = c.entId ? this.ents.get(c.entId) : null;
       if (!e) { this.msg('Right-click a part, crate, boulder or wall to grab it'); return; }
+      if (e.type === 'part') e = this.chainTop(e); // locked stacks come apart from the top
       if (!['part', 'crate', 'boulder', 'wall', 'tank'].includes(e.type) || (e.team && e.team !== team)) { this.msg("The crane can't lift that"); return; }
       if (this.cranes.some(o => o !== crane && (o.target?.ent === e || o.carry?.ent === e))) { this.msg('The other crane has that one'); return; }
       crane.target = { mode: 'pick', ent: e }; crane.phase = 'fly';
@@ -262,8 +292,10 @@ export class Game {
       if (T.mode === 'pick') { const e = T.ent, p = this.pos(e); gx = p.x; gz = p.z; goal = p.y + e.hh + 0.12 + ROPE; }
       else goal = this.surfaceY(c.ax, c.az, c) + 0.06 + 2 * c.carry.ent.hh + 0.1 + ROPE;
       gy = Math.max(goal, 0.6 + ROPE);
-      if (Math.abs(c.ay - gy) < 0.05 && (this.swing(c) < 0.3 || c.timer > 1.2)) {
-        if (T.mode === 'pick') this.attach(c, T.ent); else this.release(c);
+      if (Math.abs(c.ay - gy) < 0.05 && (T.snap || this.swing(c) < 0.3 || c.timer > 1.2)) {
+        const st = T.snap ? this.stackTarget(c.carry.ent, T.x, T.z, c) : null;
+        if (st?.why) { this.msg('🚫 ' + st.why); c.target = null; c.phase = 'raise'; return; }
+        if (T.mode === 'pick') this.attach(c, T.ent); else if (st?.snap) this.snapDrop(c, st.snap.top); else this.release(c);
         c.target = null; c.phase = 'raise';
       }
     } else if (c.phase === 'raise') { gy = CRUISE_Y; if (c.ay >= CRUISE_Y - 0.05) c.phase = 'idle'; }
@@ -282,7 +314,8 @@ export class Game {
     const stiff = c.phase === 'lower' ? 40 : 14, damp = c.phase === 'lower' ? 12 : 6;
     c.magnet.applyImpulse({ x: (-(m.x - c.ax) * stiff - (v.x - c.vx) * damp) * k, y: 0, z: (-(m.z - c.az) * stiff - (v.z - c.vz) * damp) * k }, true);
   }
-  // What's under (x,z)? Used to refuse out-of-order stacking. Returns { why } when refused.
+  // What's under (x,z)? Refuses out-of-order stacking and finds the stack to snap onto.
+  // Returns { why } (refused), { snap: { top, x, z } } (snap onto that part) or {} (plain drop)
   stackTarget(e, x, z, c) {
     if (e.type !== 'part') return {};
     const skip = new Set([c.magnet.handle, e.body.handle]);
@@ -292,12 +325,25 @@ export class Game {
     if (!below || !['part', 'tank'].includes(below.type)) return {};
     if (below.type === 'tank') {
       if (below.team !== PLAYERS[c.pid].team) return { why: "Can't stack on enemy tanks" };
-      const why = orderProblem([...below.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id), e.part);
-      return why ? { why } : {};
+      return { why: orderProblem([...below.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id), e.part) || 'That tank is finished' };
     }
-    const pile = this.piles.find(p => p.members.includes(below));
-    const ids = pile ? pile.members.map(m => m.part) : [below.part];
-    const why = orderProblem(ids, e.part); return why ? { why } : {};
+    const base = this.chainBase(below), mem = this.chain(base), top = mem[mem.length - 1];
+    if (PARTS[base.part].cat !== 'treads' && base.body.translation().y - base.hh > 0.3) return { why: 'Something loose is sitting on that stack — grab it off first' };
+    const why = orderProblem(mem.map(m => m.part), e.part); if (why) return { why };
+    const tp = top.body.translation();
+    return { snap: { top, x: tp.x, z: tp.z } };
+  }
+  snapDrop(c, top) {
+    const e = c.carry.ent; this.release(c);
+    const tp = top.body.translation(), tr = top.body.rotation(), q = new THREE.Quaternion(tr.x, tr.y, tr.z, tr.w);
+    const pos = V(0, top.hh + e.hh, 0).applyQuaternion(q).add(V(tp.x, tp.y, tp.z));
+    e.body.setTranslation({ x: pos.x, y: pos.y, z: pos.z }, true); e.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    e.body.setLinvel(top.body.linvel(), true); e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.link(top, e);
+    this.fxSnap(V(pos.x, pos.y - e.hh, pos.z));
+    const mem = this.chain(this.chainBase(e)), a = analyze(mem.map(m => m.part));
+    this.msg(a.valid ? '' : `🔩 ${PARTS[e.part].name} locked on · ${a.reason}`);
+    this.scanT = 0;
   }
   fxSnap(p) { const m = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.75, 24), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, side: THREE.DoubleSide })); m.rotation.x = -Math.PI / 2; m.position.copy(p); this.scene.add(m); this.fx.push({ m, t: 0, life: 0.45, size: 1.2 }); }
   stackCheck(e, x, z, c) { return this.stackTarget(e, x, z, c).why || null; }
@@ -309,6 +355,7 @@ export class Game {
     return hit ? CRUISE_Y + 2 - hit.timeOfImpact : 0;
   }
   attach(c, e) {
+    if (e.type === 'part') { if (e.above) e = this.chainTop(e); this.unlink(e); }
     if (e.type === 'wall' && e.set) { e.set = false; e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); this.rebuildNav(); }
     // hold the load upright (keeping its current facing) so it lands flat on a stack
     const r = e.body.rotation(); tmpQ.set(r.x, r.y, r.z, r.w); const fwd = V(0, 0, 1).applyQuaternion(tmpQ);
@@ -340,45 +387,18 @@ export class Game {
     for (const e of [...this.ents.values()]) {
       if (!['part', 'crate', 'boulder', 'wall'].includes(e.type) || e.held || e.set) continue;
       const t = e.body.translation();
-      if (this.cellAt(t.x, t.z) === 'q' && t.y < 1) { e.sinkT += dt; if (e.sinkT > 3.5) { this.fxPuff(V(t.x, 0.1, t.z), 0xd6b466); this.remove(e); this.msg('🏜️ Glug… the quicksand swallowed something.'); } }
+      if (this.cellAt(t.x, t.z) === 'q' && t.y < 1) { e.sinkT += dt; if (e.sinkT > 3.5) { this.fxPuff(V(t.x, 0.1, t.z), 0xd6b466); this.remove(e); if (this.isRadar(e)) { this.returnRadar(e.part); this.msg('📡 The quicksand spat the radar back to the radar pad'); } else this.msg('🏜️ Glug… the quicksand swallowed something.'); } }
       else e.sinkT = 0;
     }
-    // build piles from grounded parts upward
-    const parts = [...info.keys()].filter(e => e.type === 'part'), used = new Set(), piles = [];
-    parts.sort((a, b) => info.get(a).y - info.get(b).y);
-    for (const b of parts) {
-      const ib = info.get(b);
-      if (used.has(b) || !ib.upright || ib.bottom > 0.15) continue;
-      const mem = [b]; used.add(b);
-      for (let grow = true; grow;) {
-        grow = false;
-        for (const p of parts) {
-          if (used.has(p)) continue; const ip = info.get(p); if (!ip.upright) continue;
-          if (mem.some(m => { const im = info.get(m); return Math.abs(ip.bottom - im.top) < 0.15 && Math.hypot(ip.x - im.x, ip.z - im.z) < 0.55 * Math.max(...PARTS[m.part].size); })) { mem.push(p); used.add(p); grow = true; }
-        }
-      }
-      mem.sort((a, b2) => info.get(a).y - info.get(b2).y);
-      piles.push({ members: mem, a: analyze(mem.map(m => m.part)), rest: mem.every(m => info.get(m).rest), x: ib.x, z: ib.z, top: info.get(mem[mem.length - 1]).top });
+    // piles are locked chains, starting from parts with nothing under them
+    const piles = [];
+    for (const e of info.keys()) {
+      if (e.type !== 'part' || e.below) continue;
+      const mem = this.chain(e), ib = info.get(e);
+      piles.push({ members: mem, a: analyze(mem.map(m => m.part)), upright: ib.upright, x: ib.x, z: ib.z, top: info.get(mem[mem.length - 1]).top });
     }
     this.piles = piles;
-    // parts set on top of one of your tanks join it (keeps its experience)
-    for (const tk of this.list('tank')) {
-      if (tk.team !== 'blue' || tk.parts.length >= HEIGHT_LIMIT) continue;
-      const topW = tk.y0 + tk.topY;
-      for (const p of parts) {
-        const ip = info.get(p); if (p.dead || p.held || used.has(p)) continue;
-        const v = p.body.linvel();
-        // joins as soon as it touches the top (so small radars don't let weapons slide off)
-        if (Math.abs(ip.bottom - topW) < 0.3 && Math.hypot(ip.x - tk.x, ip.z - tk.z) < 0.85 && Math.hypot(v.x, v.y, v.z) < 2) { this.appendToTank(tk, p); used.add(p); break; }
-      }
-    }
-    const seen = new Map();
-    for (const p of piles) {
-      if (!p.a.valid || !p.rest) continue;
-      const key = p.members.map(m => m.id).join(','), t = (this.pileT.get(key) || 0) + dt;
-      if (t >= 0.75) this.weld(p.members); else seen.set(key, t);
-    }
-    this.pileT = seen;
+    for (const p of piles) if (p.a.valid && p.upright && !p.members.some(m => m.held || this.cranes.some(c => c.target?.ent === m))) this.weld(p.members);
   }
   weld(members) {
     const base = members[0], bt = base.body.translation(), br = base.body.rotation();
@@ -394,22 +414,6 @@ export class Game {
     this.msg('🎉 Tank online! Switch to 🎯 Command to drive it.');
     this.fxPuff(V(bt.x, 0.2, bt.z), 0xffe7a8);
     return tk;
-  }
-  appendToTank(tk, p) {
-    const why = orderProblem([...tk.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(q => q.id), p.part);
-    if (why) { if (!p.bumped) { this.msg('🚫 ' + why); p.bumped = true; } p.body.applyImpulse({ x: rand(-1, 1) * p.body.mass() * 2, y: p.body.mass() * 1.5, z: rand(-1, 1) * p.body.mass() * 2 }, true); return; }
-    const inv = yawQuat(tk.yaw).invert(), t = p.body.translation(), r = p.body.rotation();
-    const lp = V(t.x, t.y, t.z).sub(V(tk.x, tk.y0, tk.z)).applyQuaternion(inv), lq = inv.clone().multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w));
-    this.remove(p);
-    const f = V(0, 0, 1).applyQuaternion(lq), lyq = yawQuat(Math.atan2(f.x, f.z));
-    const part = { id: p.part, lp: [lp.x, tk.topY + p.hh, lp.z], lq: [lyq.x, lyq.y, lyq.z, lyq.w], muzzleY: tk.topY + p.hh };
-    const before = tk.stats;
-    tk.parts.push(part); this.addPartToTank(tk, part);
-    const a = analyze(tk.parts.map(q => q.id));
-    if (!a.valid) { this.msg('🔧 That part made the tank invalid: ' + a.reason + ' — it falls apart!'); this.unweld(tk); return; }
-    tk.stats = a; tk.hp += a.maxHp - tk.maxHp; tk.maxHp = a.maxHp;
-    const wp = tk.parts.filter(q => PARTS[q.id].cat === 'weapon'); tk.cd = wp.map(() => 0.5); tk.muzzles = wp.map(q => q.muzzleY);
-    this.msg(`🔩 Added ${PARTS[p.part].name} to the tank` + (before.weapons.length < a.weapons.length ? ' — new weapon!' : ''));
   }
   addPartToTank(tk, p) {
     const [w, h, d] = PARTS[p.id].size, lq = new THREE.Quaternion(...p.lq);
@@ -439,12 +443,15 @@ export class Game {
   unweld(tk) {
     const q = yawQuat(tk.yaw), base = V(tk.x, tk.y0, tk.z); let top = null, topY = -1;
     if (tk.xp > 0) this.msg('🔧 Took the tank apart — its experience is gone!');
-    for (const p of tk.parts) {
+    let prev = null;
+    this.remove(tk);
+    for (const p of [...tk.parts].sort((a, b) => a.lp[1] - b.lp[1])) {
       const wp = V(...p.lp).applyQuaternion(q).add(base), wq = q.clone().multiply(new THREE.Quaternion(...p.lq));
       const e = this.spawnPart(p.id, wp.x, wp.y, wp.z, wq);
+      if (prev) this.link(prev, e);
       if (wp.y > topY) { topY = wp.y; top = e; }
+      prev = e;
     }
-    this.remove(tk);
     return top;
   }
 
@@ -565,10 +572,11 @@ export class Game {
     if (e.type === 'tank') {
       this.fxBoom(p, 1.6);
       const n = e.team === 'black' ? 2 : 1, chance = e.team === 'black' ? 0.65 : 0.5;
-      [...e.parts].sort(() => Math.random() - 0.5).slice(0, n).forEach(pt => { if (Math.random() < chance) { const s = this.spawnPart(pt.id, e.x + rand(-0.4, 0.4), 1.2, e.z + rand(-0.4, 0.4)); s.body.applyImpulse({ x: rand(-1, 1), y: 2, z: rand(-1, 1) }, true); } });
+      if (e.team === 'blue') e.parts.filter(pt => PARTS[pt.id].cat === 'radar').forEach(pt => this.returnRadar(pt.id, p));
+      [...e.parts].filter(pt => e.team === 'black' || PARTS[pt.id].cat !== 'radar').sort(() => Math.random() - 0.5).slice(0, n).forEach(pt => { if (Math.random() < chance) { const s = this.spawnPart(pt.id, e.x + rand(-0.4, 0.4), 1.2, e.z + rand(-0.4, 0.4)); s.body.applyImpulse({ x: rand(-1, 1), y: 2, z: rand(-1, 1) }, true); } });
       this.remove(e);
       if (e.team === 'black' && src?.type === 'tank' && !src.dead && src.team === 'blue') this.giveXp(src, 1);
-      if (e.team === 'blue') this.msg('💥 One of your tanks was destroyed!');
+      if (e.team === 'blue') this.msg('💥 A tank was destroyed — its radar beamed back to the 📡 radar pad');
     } else if (e.type === 'receiver') {
       this.fxBoom(p, 3); this.remove(e); this.rebuildNav();
       if (src?.type === 'tank' && !src.dead) this.giveXp(src, 3);
@@ -587,6 +595,7 @@ export class Game {
       if (!['part', 'crate', 'boulder', 'wall'].includes(e.type) || e.held || e.set) continue;
       const t = e.body.translation();
       if (t.x > F.x && t.x < F.x + F.w && t.z > F.z && t.z < F.z + F.d && t.y > F.h - 0.2) {
+        if (this.isRadar(e)) { this.remove(e); this.returnRadar(e.part, V(t.x, F.h + 0.4, t.z)); this.msg("📡 Radars can't be recycled — sent to the radar pad"); continue; }
         f.fuel++; this.fxPuff(V(t.x, F.h + 0.4, t.z), 0xffe7a8);
         this.msg(`📦 Fed a ${e.type === 'part' ? PARTS[e.part].name : e.type} into the factory (+1 fuel)`);
         this.remove(e);
@@ -608,7 +617,7 @@ export class Game {
       const live = this.list('receiver'), n = Math.min(4, 1 + Math.floor((this.waveN - 1) / 2));
       for (let k = 0; k < n && live.length; k++) {
         const r = live[k % live.length].body.translation();
-        const ids = ['btreads', 'bengine', 'bradar', 'bcannon']; if (this.waveN >= 3 && k % 2 === 0) ids.splice(1, 0, 'plate');
+        const ids = ['btreads', 'bengine', 'bcannon', 'bradar']; if (this.waveN >= 3 && k % 2 === 0) ids.splice(2, 0, 'plate');
         const tk = this.createTank('black', this.stackLocal(ids), r.x - 1.6, r.z + (k > 1 ? 1.4 : 0), -Math.PI / 2, BALANCE.enemyHp);
         this.fxPuff(V(tk.x, 0.5, tk.z), 0xff3030);
       }

@@ -7,10 +7,10 @@
 // Touch:  Crane / Command buttons decide what a tap does
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { initPhysics, Game, stars, orderProblem } from './game.js?v=5';
-import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL } from './config.js?v=5';
+import { initPhysics, Game, stars, orderProblem } from './game.js?v=7';
+import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL, RADAR_PAD } from './config.js?v=7';
 
-export const BUILD = 5;
+export const BUILD = 7;
 const $ = id => document.getElementById(id);
 const canvas = $('cv');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -178,6 +178,7 @@ function partTag(id, note = '') {
   else if (p.cat === 'radar') bars = sbar('Range +', p.range, statMax('radar', q => q.range), '+' + p.range, col) + (p.hp ? sbar('Toughness', p.hp, 50, '+' + p.hp, col) : '');
   else if (p.cat === 'treads') { bars = sbar('Speed', p.speed, statMax('treads', q => q.speed), p.speed, col) + sbar('Toughness', p.hp, statMax('treads', q => q.hp), p.hp, col); if (p.mudResist) notes.push('Grips mud'); }
   else bars = sbar('Toughness', p.hp, statMax('armor', q => q.hp), '+' + p.hp, col);
+  if (p.cat === 'radar') notes.push('Indestructible — returns to the radar pad');
   if (p.black) notes.push('Black-tank part');
   return `<div class="tag" style="border-color:${col}"><div class="th"><span class="ti">${p.icon}</span><b>${p.name}</b><span class="cat" style="background:${col}">${CAT_NAME[p.cat]}</span></div>
     <div class="pr">Power ${starRow(powerStars(p))}</div>${bars}${notes.length ? `<div class="nt">${notes.join(' · ')}</div>` : ''}${note}</div>`;
@@ -324,6 +325,7 @@ function updateLabels() {
       label(e.id, V3(t.x, t.y + e.hh + 0.25, t.z), `<span style="border-color:${CAT_COLOR[p.cat]}">${p.icon}</span>`, 'pb');
     }
   }
+  label('pad', V3(RADAR_PAD.x, 0.7, RADAR_PAD.z), '📡 Radar pad', 'pad');
   game.piles.forEach(p => { if (p.members.length > 1 && !p.a.valid) label('pile' + p.members[0].id, V3(p.x + 0.7, p.top + 0.2, p.z), '?', 'q'); });
   for (const [k, el] of labels) if (!el._seen) { el.remove(); labels.delete(k); }
 }
@@ -371,7 +373,7 @@ function hud(dt) {
   } else {
     const ld = game.lastDropped, pile = ld && game.piles.find(p => p.members.includes(ld));
     if (pile) { const a = pile.a; html = `<div><b>Pile</b> · ${pile.members.length}/${HEIGHT_LIMIT} · ⚡ ${a.power}/${a.need} ${a.valid ? '<span class="good">✓ welding…</span>' : `<span class="bad">✗ ${a.reason}</span>`}</div>${partsRow(pile.members.map(m => m.part))}`; }
-    else html = `<div><b>Build order (bottom → top):</b></div><div class="parts">${['treads', 'engine', 'radar', 'weapon'].map(c => `<span style="border-left:4px solid ${CAT_COLOR[c]}">${CAT_NAME[c]}${c === 'weapon' ? ' / Armor' : ''}</span>`).join('→')}</div>`;
+    else html = `<div><b>Build order (bottom → top):</b></div><div class="parts">${[['treads', 'Treads'], ['engine', 'Engine ×1–2'], ['weapon', 'Weapons ×0–3'], ['radar', 'Radar (last)']].map(([c, t]) => `<span style="border-left:4px solid ${CAT_COLOR[c]}">${t}</span>`).join('→')}</div>`;
   }
   if ($('info')._h !== html) { $('info').innerHTML = html; $('info')._h = html; }
 }
@@ -392,6 +394,7 @@ function overlay(kind) {
 // ---------- boot ----------
 function resize() { const r = canvas.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); }
 addEventListener('resize', resize);
+new ResizeObserver(() => resize()).observe(canvas);
 let last = performance.now(), ended = false;
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;

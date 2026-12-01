@@ -1,7 +1,7 @@
 // Low-poly models built from primitives. Swap any of these for a loaded .glb later
 // (keep the same size so physics colliders still match).
 import * as THREE from 'three';
-import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=5';
+import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=7';
 
 const matCache = new Map();
 export function mat(color, opts = {}) {
@@ -103,6 +103,14 @@ export function factoryMesh() {
   const chim = cyl(0.25, 0.3, 1.6, mat(0x4a4038)); chim.position.set(w * 0.35, h + 0.8, -d * 0.35); g.add(chim);
   const belt = box(1.2, 0.15, 0.9, mat(0x333333)); belt.position.set(w / 2 + 0.6, 0.5, 0.5); belt.rotation.z = -0.25; g.add(belt);
   const door = box(0.05, 0.7, 0.8, mat(0x2b2016)); door.position.set(w / 2 + 0.01, 0.6, 0.5); g.add(door);
+  return g;
+}
+export function radarPadMesh() {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.45, 0.08, 32), mat(0x2a3b40)); base.position.y = 0.04; base.receiveShadow = true; g.add(base);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.06, 6, 40), new THREE.MeshStandardMaterial({ color: 0x2fd0e0, emissive: 0x2fd0e0, emissiveIntensity: 0.9 }));
+  ring.rotation.x = Math.PI / 2; ring.position.y = 0.1; g.add(ring);
+  for (let k = 0; k < 4; k++) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.5, 6), mat(0x2fd0e0, { emissive: 0x115560 })); const a = k * Math.PI / 2 + Math.PI / 4; post.position.set(Math.cos(a) * 1.3, 0.25, Math.sin(a) * 1.3); g.add(post); }
   return g;
 }
 export function receiverMesh() {

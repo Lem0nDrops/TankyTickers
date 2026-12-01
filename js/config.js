@@ -2,7 +2,7 @@
 // Everything tunable lives here so new eras/parts/maps don't touch engine code.
 
 export const W = 32, D = 24;          // map size in cells (1 cell = 1 world unit)
-export const HEIGHT_LIMIT = 6;        // max parts in one tank
+export const HEIGHT_LIMIT = 7;        // max parts in one tank (1 treads + 2 engines + 3 weapons + 1 radar)
 export const CRUISE_Y = 5.2;          // crane flying height
 export const ROPE = 1.2;              // crane rope length
 
@@ -21,6 +21,7 @@ export const MAP = (() => {
 })();
 
 export const FACTORY = { x: 3, z: 9, w: 3, d: 3, h: 1.4, hp: 500 };  // footprint in cells
+export const RADAR_PAD = { x: 7, z: 4.6 };   // destroyed tanks' radars beam back here
 export const RECEIVERS = [{ x: 28.5, z: 3.5 }, { x: 28.5, z: 19.5 }];
 export const RECEIVER_HP = 260;
 
@@ -49,8 +50,10 @@ export const PARTS = {
 export const CAT_COLOR = { treads: '#e0a83a', engine: '#ff7a1a', radar: '#2fd0e0', weapon: '#e8443a', armor: '#c3ccd4' };
 export const CAT_NAME = { treads: 'Treads', engine: 'Engine', radar: 'Radar', weapon: 'Weapon', armor: 'Armor' };
 // Build order (bottom to top). A part can't go on top of a higher-rank part.
-export const RANK = { treads: 0, engine: 1, radar: 2, weapon: 3, armor: 3 };
-export const BUILD_ORDER = 'Treads → Engine → Radar → Weapons/Armor';
+// Treads → 1–2 Engines → up to 3 Weapons (armor shares those slots) → Radar on top finishes the tank
+export const RANK = { treads: 0, engine: 1, weapon: 2, armor: 2, radar: 3 };
+export const LIMITS = { engine: 2, weapon: 3 };
+export const BUILD_ORDER = 'Treads → Engine (1–2) → Weapons (up to 3) → Radar';
 
 // Buildable wall (your tweak): made by the factory in Wall mode, sets solid once it sits still
 export const WALL = { size: [1.8, 1.4, 0.7], hp: 140, color: 0x9b9384 };

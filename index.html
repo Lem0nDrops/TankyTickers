@@ -23,8 +23,10 @@ button.on{background:var(--accent);color:#1b1a17;font-weight:700}
 
 /* ---- HUD bars ---- */
 .bar{display:flex;gap:8px;padding:6px 8px;background:var(--panel);align-items:stretch}
-#top{border-bottom:2px solid #000}
-#bottom{border-top:2px solid #000}
+/* fixed heights: the play area never resizes when HUD text changes (that made the camera jump) */
+#top{border-bottom:2px solid #000;flex:none;height:80px;overflow:hidden}
+#bottom{border-top:2px solid #000;flex:none;height:124px;overflow:hidden}
+.panel{overflow:hidden}
 .panel{background:var(--panel2);border:1px solid #0008;border-radius:10px;padding:5px 9px;display:flex;flex-direction:column;gap:4px;justify-content:center}
 .ph{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.02em}
 .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -55,7 +57,9 @@ button.mode{font-size:16px;font-weight:800;min-height:50px;padding:8px 16px;bord
 #bCrane.on{background:var(--accent);color:#1b1a17}
 #bCmd.on{background:#e8443a;color:#fff}
 body[data-mode=cmd] #bottom{box-shadow:inset 0 3px 0 #e8443a}
-.inspp{flex:0 0 250px;justify-content:flex-start}
+#inspect .sb{margin:1px 0}
+#inspect .tag .pr{margin-bottom:1px}
+.inspp{flex:0 0 260px;justify-content:flex-start}
 #inspect{font-size:12px}
 #inspect .tag{border:0;padding:0;background:none;box-shadow:none}
 /* item tags (hover popups + inspect panel) */
@@ -80,6 +84,7 @@ canvas{display:block;width:100%;height:100%}
 .lbl .hp i{display:block;height:100%}
 .lbl .st{color:#ffd34d;font-size:12px;text-shadow:0 1px 2px #000;letter-spacing:-1px}
 .lbl.q{background:#fff;color:#b8453a;font-weight:800;border:2px solid #000;border-radius:50%;width:22px;height:22px;line-height:18px;font-size:14px}
+.lbl.pad{background:#1b1a17d0;border:1px solid #2fd0e0;color:#2fd0e0;font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px;white-space:nowrap}
 .lbl.pb span{display:inline-block;background:#1b1a17e0;border:2px solid;border-radius:50%;width:26px;height:26px;line-height:22px;font-size:14px;text-align:center}
 .lbl .gt{display:inline-block;background:#e8a33d;color:#1b1a17;font-weight:800;font-size:10px;border-radius:4px;padding:0 4px;margin-bottom:1px}
 #hint{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:#000b;padding:6px 12px;border-radius:8px;font-size:13px;max-width:92%;text-align:center;pointer-events:none;line-height:1.3}
@@ -98,6 +103,10 @@ canvas{display:block;width:100%;height:100%}
 #card .go{display:block;margin:14px auto 0;font-size:17px;padding:10px 28px;background:var(--accent);color:#1b1a17;font-weight:800}
 
 @media (max-width:760px){
+  #top{height:136px;align-content:flex-start}
+  #bottom{height:214px;align-content:flex-start}
+  .inspp{max-height:56px}
+  .inspp .sb{display:none}
   .bar{flex-wrap:wrap;gap:6px;padding:5px 6px}
   .fac{flex-basis:100%}
   .wave{flex:1 1 auto;flex-direction:row;gap:6px;justify-content:center;min-width:0;padding:4px 6px}
@@ -179,10 +188,11 @@ canvas{display:block;width:100%;height:100%}
   <h1>Scrap Stackers 3D</h1><div class="muted">Era 1: Stone Age · Milestone 1 prototype · build <span id="ver"></span></div>
   <p style="margin-top:8px">Black tanks beam in through two glowing <b>receivers</b>. Build tanks from junk and destroy both receivers before they wreck your factory.</p>
   <h2>🔩 Building tanks</h2><ul>
-  <li>Parts stack in this order, bottom to top: <b style="color:#e0a83a">Treads</b> → <b style="color:#ff7a1a">Engine</b> → <b style="color:#2fd0e0">Radar</b> → <b style="color:#e8443a">Weapons</b> / <b style="color:#c3ccd4">Armor</b>. Each part wears a band in its color.</li>
-  <li>Weapons need engine ⚡, so stack enough engines <i>before</i> the radar. Max 6 parts.</li>
-  <li>When the radar goes on, the stack welds into a tank. Weapons and armor added on top join it.</li>
-  <li>Grabbing a tank takes it apart and wipes its ⭐ experience.</li>
+  <li>Stack parts bottom to top: <b style="color:#e0a83a">Treads</b> → <b style="color:#ff7a1a">Engine</b> (1–2) → <b style="color:#e8443a">Weapons</b> (up to 3; <b style="color:#c3ccd4">armor</b> uses these slots too) → <b style="color:#2fd0e0">Radar</b> last. Each part wears a band in its color.</li>
+  <li>Parts dropped in the right order <b>snap</b> on and lock together, so stacks can't topple. The crane refuses a drop that breaks the order.</li>
+  <li>Weapons need engine ⚡. The radar on top finishes the tank.</li>
+  <li>Radars can't be destroyed. When a tank is wrecked, its radar beams back to the glowing <b style="color:#2fd0e0">📡 radar pad</b> by the factory to be reused.</li>
+  <li>Grabbing a stack or tank takes the top part off. A tank comes apart and loses its ⭐ experience.</li>
   <li>Drop crates, boulders or spare parts in the factory hopper for fuel. Flip the factory to <b>🧱 Walls</b> to make wall blocks.</li></ul>
   <h2>🖱️ Mouse</h2><ul>
   <li><b>Left-click</b> only moves the crane, or selects a finished tank (Shift adds more). It never grabs. <b>Left-drag</b> turns the camera.</li>
@@ -199,6 +209,6 @@ canvas{display:block;width:100%;height:100%}
   <button class="go" id="go">Start</button>
 </template>
 
-<script type="module" src="js/main.js?v=5"></script>
+<script type="module" src="js/main.js?v=7"></script>
 </body>
 </html>
