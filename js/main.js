@@ -7,10 +7,10 @@
 // Touch:  Crane / Command buttons decide what a tap does
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { initPhysics, Game, stars, orderProblem } from './game.js?v=7';
-import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL, RADAR_PAD } from './config.js?v=7';
+import { initPhysics, Game, stars, orderProblem } from './game.js?v=8';
+import { PARTS, HEIGHT_LIMIT, W, D, PLAYERS, CAT_COLOR, CAT_NAME, BUILD_ORDER, WALL, RADAR_PAD } from './config.js?v=8';
 
-export const BUILD = 7;
+export const BUILD = 8;
 const $ = id => document.getElementById(id);
 const canvas = $('cv');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -392,9 +392,12 @@ function overlay(kind) {
 }
 
 // ---------- boot ----------
-function resize() { const r = canvas.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); }
+// The play area has a fixed size between the fixed-height HUD bars, so only a window resize changes the camera
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix();
+}
 addEventListener('resize', resize);
-new ResizeObserver(() => resize()).observe(canvas);
 let last = performance.now(), ended = false;
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;

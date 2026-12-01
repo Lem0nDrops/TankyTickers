@@ -4,9 +4,9 @@
 // just send commands and receive snapshots.
 import RAPIER from 'rapier';
 import * as THREE from 'three';
-import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER, LIMITS, RADAR_PAD } from './config.js?v=7';
-import * as M from './models.js?v=7';
-import { makeNav } from './nav.js?v=7';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER, LIMITS, RADAR_PAD } from './config.js?v=8';
+import * as M from './models.js?v=8';
+import { makeNav } from './nav.js?v=8';
 
 export async function initPhysics() { await RAPIER.init(); }
 

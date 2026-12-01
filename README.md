@@ -4,6 +4,12 @@ A browser remake-style tank stacking strategy game (inspired by 1999's *Tanktics
 [three.js](https://threejs.org) for 3D and [Rapier](https://rapier.rs) for physics. No build step:
 push to GitHub and turn on GitHub Pages.
 
+## How to play (build 8)
+- **Build order** (bottom → top): Treads → Engine (1–2) → Weapons/Armor (up to 3) → Radar. Parts dropped in order snap on, centered and lined up, and lock together. The radar finishes the tank.
+- **Radars** can't be destroyed: a wrecked tank's radar beams back to the 📡 radar pad.
+- **Mouse:** left-click moves the crane or selects a tank · right-click grabs/drops (Crane mode) or gives orders (Command Tanks mode) · Shift+right-click queues · Shift+right-drag box-selects.
+- **Keys:** C / T switch modes · WASD / arrows pan · Q / E turn · Shift+1–4 save a group, 1–4 select it · P patrol · H halt · Space pause.
+
 ## Run locally
 ES modules need a web server (opening the file directly won't work):
 ```

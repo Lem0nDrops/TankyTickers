@@ -1,7 +1,7 @@
 // Low-poly models built from primitives. Swap any of these for a loaded .glb later
 // (keep the same size so physics colliders still match).
 import * as THREE from 'three';
-import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=7';
+import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js?v=8';
 
 const matCache = new Map();
 export function mat(color, opts = {}) {
