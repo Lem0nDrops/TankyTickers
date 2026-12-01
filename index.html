@@ -44,7 +44,18 @@ button.on{background:var(--accent);color:#1b1a17;font-weight:700}
 #card h2{font-size:15px;margin:12px 0 4px}
 #card ul{padding-left:18px} #card li{margin:3px 0}
 #card .go{display:block;margin:14px auto 0;font-size:17px;padding:10px 28px;background:var(--accent);color:#1b1a17;font-weight:800}
-@media (max-width:600px){#bottom button{padding:6px 8px;font-size:12px}#info{font-size:11px}}
+#info .parts span{border-left:4px solid transparent}
+.lbl.pb span{display:inline-block;background:#1b1a17e0;border:2px solid;border-radius:50%;width:26px;height:26px;line-height:22px;font-size:14px;text-align:center}
+.lbl .gt{display:inline-block;background:#e8a33d;color:#1b1a17;font-weight:800;font-size:10px;border-radius:4px;padding:0 4px;margin-bottom:1px}
+#tip{position:absolute;display:none;pointer-events:none;background:#1b1a17f0;border:1px solid #000;border-radius:8px;padding:6px 9px;font-size:12px;max-width:250px;line-height:1.4;z-index:3}
+#tip .cat{color:#111;font-size:10px;font-weight:800;border-radius:4px;padding:1px 5px;margin-left:4px}
+#box{position:absolute;display:none;border:2px dashed #ffe066;background:#ffe06622;pointer-events:none}
+.grp{min-width:34px;padding:4px 6px;position:relative;opacity:.6}
+.grp.has{opacity:1}
+.grp small{position:absolute;right:3px;bottom:1px;font-size:9px;color:var(--accent)}
+.touchonly{display:none}
+body.touch .touchonly{display:inline-block}
+@media (max-width:700px){#bottom{flex-wrap:wrap}#bottom button{padding:6px 8px;font-size:12px;min-height:36px}#info{font-size:11px;order:10;flex-basis:100%}}
 </style>
 </head>
 <body>
@@ -58,11 +69,15 @@ button.on{background:var(--accent);color:#1b1a17;font-weight:700}
     <span class="chip" id="wave">Wave 1</span>
     <button id="bPlayer" title="Switch which crane you control (Tab)" style="border-color:#e8a33d">🦖 Player 1</button>
   </div>
-  <div id="wrap"><canvas id="cv"></canvas><div id="labels"></div><div id="hint"></div></div>
+  <div id="wrap"><canvas id="cv"></canvas><div id="labels"></div><div id="box"></div><div id="tip"></div><div id="hint"></div></div>
   <div id="bottom">
-    <button id="bCrane" class="on">🦖 Crane</button>
-    <button id="bCmd">🎯 Command</button>
+    <button id="bCrane" class="on touchonly">🦖 Crane</button>
+    <button id="bCmd" class="touchonly">🎯 Command</button>
+    <button id="bPatrol" title="Patrol (P): next right-click sets a patrol route">🔁 Patrol</button>
+    <button id="bStop" title="Halt (H): clear orders for selected tanks">✋</button>
+    <button class="grp" title="Select group 1 · Shift+click or long-press to save">1</button><button class="grp" title="Group 2">2</button><button class="grp" title="Group 3">3</button><button class="grp" title="Group 4">4</button>
     <div id="info"></div>
+    <button id="bHelp" title="How to play">?</button>
     <button id="bPause" style="font-size:18px">⏸</button>
   </div>
 </div>
@@ -71,20 +86,22 @@ button.on{background:var(--accent);color:#1b1a17;font-weight:700}
 <template id="introTpl">
   <h1>Scrap Stackers 3D</h1><div class="muted">Era 1: Stone Age · Milestone 1 prototype</div>
   <p style="margin-top:8px">Black tanks beam in through two glowing <b>receivers</b>. Build tanks from junk and destroy both receivers before they wreck your factory.</p>
-  <h2>🦖 Crane</h2><ul>
-  <li>Tap something to grab it with your pterodactyl's magnet, then tap where to drop it. Loads swing, so let them settle!</li>
-  <li>Stack parts into a tower: <b>treads on the bottom</b>, a <b>radar</b>, and an <b>engine</b> with enough ⚡ for the weapons. Max 6. A tidy tower welds into a tank.</li>
-  <li>Drop crates, boulders or spare parts in the factory hopper for fuel.</li>
-  <li>Grabbing a tank takes it apart and wipes its ⭐ experience.</li></ul>
-  <h2>🧱 Walls</h2><ul>
-  <li>Flip the factory to <b>Walls</b> to make wall blocks. A block that sits still for a second sets solid.</li>
-  <li>Walls stop straight shots and block enemy paths. Enemies will try to drive around, then chew through. Catapults lob right over.</li></ul>
-  <h2>🎯 Command</h2><ul>
-  <li>Tap your tank, then tap the ground to move or an enemy to attack. Weapons fire on their own.</li>
-  <li>Mud makes tanks slow until they wash in water. Quicksand hurts and swallows loose stuff.</li>
-  <li>Drop boulders on black tanks for a bonk. Wrecked black tanks drop strong black parts!</li></ul>
-  <h2>🎮 Controls</h2><ul><li>Drag to turn the camera, pinch or scroll to zoom, two fingers or right-drag to pan.</li>
-  <li><b>Player 2</b> button (or Tab) switches to the second crane — a local test of co-op.</li></ul>
+  <h2>🔩 Building tanks</h2><ul>
+  <li>Parts stack in this order, bottom to top: <b style="color:#e0a83a">Treads</b> → <b style="color:#ff7a1a">Engine</b> → <b style="color:#2fd0e0">Radar</b> → <b style="color:#e8443a">Weapons</b> / <b style="color:#c3ccd4">Armor</b>. Each part wears a band in its color.</li>
+  <li>Weapons need engine ⚡, so stack enough engines <i>before</i> the radar. Max 6 parts.</li>
+  <li>When the radar goes on, the stack welds into a tank. Weapons and armor added on top join it.</li>
+  <li>Grabbing a tank takes it apart and wipes its ⭐ experience.</li>
+  <li>Drop crates, boulders or spare parts in the factory hopper for fuel. Flip the factory to <b>🧱 Walls</b> to make wall blocks.</li></ul>
+  <h2>🖱️ Mouse</h2><ul>
+  <li><b>Left-click</b> the ground to move the crane, or a tank to select it (Shift adds more). <b>Left-drag</b> turns the camera.</li>
+  <li><b>Right-click</b> to grab or drop with the crane, or to send selected tanks: ground = move, enemy = attack.</li>
+  <li><b>Shift + right-click</b> queues orders. <b>Shift + right-drag</b> draws a box to select tanks.</li>
+  <li><b>🔁 Patrol</b> (P), then right-click a point: tanks loop between where they are and there. Shift+right-click adds stops.</li></ul>
+  <h2>⌨️ Keys</h2><ul>
+  <li><b>WASD / arrows</b> move the map, <b>Q / E</b> turn it, wheel zooms.</li>
+  <li><b>Shift+1–4</b> saves selected tanks as a group, <b>1–4</b> selects it, press twice to jump there.</li>
+  <li><b>H</b> halts, <b>Esc</b> deselects, <b>Space</b> pauses, <b>Tab</b> switches to Player 2's crane.</li></ul>
+  <h2>📱 Touch</h2><ul><li>Use <b>Crane</b> / <b>Command</b> to choose what a tap does. Drag to turn, pinch to zoom.</li></ul>
   <button class="go" id="go">Start</button>
 </template>
 <script type="module" src="js/main.js"></script>

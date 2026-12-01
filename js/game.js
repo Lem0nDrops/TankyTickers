@@ -4,7 +4,7 @@
 // just send commands and receive snapshots.
 import RAPIER from 'rapier';
 import * as THREE from 'three';
-import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS } from './config.js';
+import { W, D, MAP, PARTS, HEIGHT_LIMIT, CRUISE_Y, ROPE, FACTORY, RECEIVERS, RECEIVER_HP, WALL, ERAS, BALANCE, PLAYERS, RANK, CAT_NAME, BUILD_ORDER } from './config.js';
 import * as M from './models.js';
 import { makeNav } from './nav.js';
 
@@ -26,12 +26,25 @@ export function analyze(ids) {
   if (!ps.length) reason = 'Empty';
   else if (ps[0].cat !== 'treads') reason = 'Treads must go on the bottom';
   else if (treads.length > 1) reason = 'Only one set of treads allowed';
+  else if (ps.some((p, i) => i > 0 && RANK[p.cat] < RANK[ps[i - 1].cat])) reason = 'Parts are out of order (' + BUILD_ORDER + ')';
   else if (ps.length > HEIGHT_LIMIT) reason = `Too tall (max ${HEIGHT_LIMIT})`;
   else if (!rad.length) reason = 'Needs a radar to see';
   else if (need > power) reason = `Needs more engine power (${power}/${need})`;
   const maxHp = (treads[0]?.hp || 10) + arm.reduce((s, p) => s + p.hp, 0) + rad.reduce((s, p) => s + (p.hp || 0), 0) + 10 * ps.length;
   return { valid: !reason, reason, power, need, maxHp, speed: treads[0]?.speed || 0, mudResist: !!treads[0]?.mudResist,
     rangeBonus: Math.max(0, ...rad.map(r => r.range)), weapons: wep };
+}
+// Why `add` can't go on top of the stack `ids` (bottom→top), or null if it can
+export function orderProblem(ids, add) {
+  const P = PARTS[add];
+  if (!ids.length) return null;
+  if (PARTS[ids[0]].cat !== 'treads') return 'Start a tank with treads on the ground first';
+  if (P.cat === 'treads') return 'Treads only go on the ground';
+  if (ids.length >= HEIGHT_LIMIT) return `Height limit is ${HEIGHT_LIMIT} parts`;
+  const top = PARTS[ids[ids.length - 1]];
+  if (RANK[P.cat] < RANK[top.cat]) return `${CAT_NAME[P.cat]} can't go on top of ${CAT_NAME[top.cat].toLowerCase()} — order is ${BUILD_ORDER}`;
+  if (P.cat === 'weapon') { const a = analyze(ids); if (a.need + P.power > a.power) return `Not enough engine ⚡ for the ${P.name} (${a.power}/${a.need + P.power}) — add engines before the radar`; }
+  return null;
 }
 export const stars = e => e.xp >= 6 ? 3 : e.xp >= 3 ? 2 : e.xp >= 1 ? 1 : 0;
 
@@ -138,7 +151,8 @@ export class Game {
     const p = PARTS[id], [w, h, d] = p.size, b = this.dynBody(x, y, z);
     if (q) b.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.cuboid(b, w, h, d, { density: p.cat === 'treads' ? 3 : 1.2, friction: 1.1 });
-    return this.add({ type: 'part', part: id, body: b, mesh: M.partMesh(id), restT: 0, sinkT: 0, hh: h / 2 });
+    const mesh = M.partMesh(id);
+    return this.add({ type: 'part', part: id, body: b, mesh, spin: mesh.userData.spin, restT: 0, sinkT: 0, hh: h / 2 });
   }
   spawnWall(x, y, z, q = null) {
     const [w, h, d] = WALL.size, b = this.dynBody(x, y, z);
@@ -177,19 +191,39 @@ export class Game {
   cmd(pid, c) {
     if (this.over) return;
     const crane = this.cranes[pid], team = PLAYERS[pid].team;
+    if (c.t === 'craneMove') { if (crane.phase === 'lower') return; crane.target = { mode: 'hover', x: c.x, z: c.z }; crane.phase = 'fly'; return; }
     if (c.t === 'crane') {
-      if (crane.carry) { crane.target = { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return; }
+      if (crane.carry) {
+        const why = this.stackCheck(crane.carry.ent, c.x, c.z, crane);
+        if (why) { this.msg('🚫 ' + why); return; }
+        crane.target = { mode: 'drop', x: c.x, z: c.z }; crane.phase = 'fly'; return;
+      }
       const e = c.entId ? this.ents.get(c.entId) : null;
-      if (!e) { this.msg('Tap a part, crate, boulder or wall to grab it'); return; }
+      if (!e) { this.msg('Right-click a part, crate, boulder or wall to grab it'); return; }
       if (!['part', 'crate', 'boulder', 'wall', 'tank'].includes(e.type) || (e.team && e.team !== team)) { this.msg("The crane can't lift that"); return; }
       if (this.cranes.some(o => o !== crane && (o.target?.ent === e || o.carry?.ent === e))) { this.msg('The other crane has that one'); return; }
       crane.target = { mode: 'pick', ent: e }; crane.phase = 'fly';
-    } else if (c.t === 'move' || c.t === 'attack') {
+    } else if (['move', 'attack', 'patrol', 'stop'].includes(c.t)) {
       const tk = this.ents.get(c.tankId); if (!tk || tk.type !== 'tank' || tk.team !== team) return;
-      if (c.t === 'move') { tk.order = { type: 'move' }; tk.path = this.nav.findPath(tk.x, tk.z, c.x, c.z); }
-      else { const tg = this.ents.get(c.targetId); if (tg && tg.team && tg.team !== team) { tk.order = { type: 'attack', target: tg }; tk.repath = 0; } }
+      if (c.t === 'stop') { tk.queue = []; this.startOrder(tk, null); return; }
+      let o;
+      if (c.t === 'move') o = { type: 'move', x: c.x, z: c.z };
+      else if (c.t === 'attack') { const tg = this.ents.get(c.targetId); if (!tg || !tg.team || tg.team === team) return; o = { type: 'attack', target: tg }; }
+      else {
+        const last = tk.queue.length ? tk.queue[tk.queue.length - 1] : tk.order;
+        if (c.queue && last?.type === 'patrol') { last.pts.push({ x: c.x, z: c.z }); return; }
+        const from = c.queue && last?.type === 'move' ? { x: last.x, z: last.z } : { x: tk.x, z: tk.z };
+        o = { type: 'patrol', pts: [from, { x: c.x, z: c.z }], i: 1 };
+      }
+      if (c.queue && (tk.order || tk.queue.length)) tk.queue.push(o); else { tk.queue = []; this.startOrder(tk, o); }
     } else if (c.t === 'wallMode') { this.factory.wallMode = !!c.on; this.msg(c.on ? '🧱 Factory now makes wall blocks' : '⚙️ Factory now makes tank parts'); }
   }
+  startOrder(tk, o) {
+    tk.order = o; tk.path = []; tk.repath = 0; tk.stuckT = 0;
+    if (o?.type === 'move') tk.path = this.nav.findPath(tk.x, tk.z, o.x, o.z);
+    if (o?.type === 'patrol') { const p = o.pts[o.i]; tk.path = this.nav.findPath(tk.x, tk.z, p.x, p.z); }
+  }
+  nextOrder(tk) { this.startOrder(tk, tk.queue.shift() || null); }
 
   // ---------- main loop ----------
   update(dt) {
@@ -209,53 +243,57 @@ export class Game {
 
   // ---------- crane ----------
   updateCrane(c, dt) {
-    const tg = c.target;
-    if (tg?.mode === 'pick' && tg.ent.dead) { c.target = null; c.phase = 'raise'; }
+    const T = c.target;
+    if (T?.mode === 'pick' && T.ent.dead) { c.target = null; c.phase = 'raise'; }
     let gx = c.ax, gz = c.az, gy = c.ay;
     if (c.phase === 'fly' && c.target) {
-      const p = c.target.mode === 'pick' ? this.pos(c.target.ent) : c.target;
-      gx = p.x; gz = p.z;
-      if (c.ay < CRUISE_Y - 0.05) { gx = c.ax; gz = c.az; gy = CRUISE_Y; }
-      else if (Math.hypot(gx - c.ax, gz - c.az) < 0.05 && Math.hypot(c.vx, c.vz) < 0.3) {
-        c.phase = 'settle'; c.timer = 0;
-        if (c.target.mode === 'pick' && c.target.ent.type === 'tank') { // take the tank apart, grab the top part
-          const top = this.unweld(c.target.ent); c.target.ent = top;
+      const p = T.mode === 'pick' ? this.pos(T.ent) : T; gx = p.x; gz = p.z; gy = CRUISE_Y;
+      if (c.carry && c.ay < CRUISE_Y - 1.2) { gx = c.ax; gz = c.az; }          // lift the load clear first
+      else if (Math.hypot(gx - c.ax, gz - c.az) < 0.08 && Math.hypot(c.vx, c.vz) < 0.8) {
+        if (T.mode === 'hover') { c.target = null; c.phase = 'idle'; }
+        else {
+          const why = T.mode === 'drop' ? this.stackCheck(c.carry.ent, T.x, T.z, c) : null;
+          if (why) { this.msg('🚫 ' + why); c.target = null; c.phase = 'idle'; }
+          else { c.phase = 'lower'; c.timer = 0; if (T.mode === 'pick' && T.ent.type === 'tank') T.ent = this.unweld(T.ent); }
         }
       }
-    } else if (c.phase === 'settle' && c.target) {
-      c.timer += dt; if (c.target.mode === 'pick') { const p = this.pos(c.target.ent); gx = p.x; gz = p.z; }
-      if (this.swing(c) < 0.15 || c.timer > 2) { c.phase = 'lower'; c.timer = 0; }
     } else if (c.phase === 'lower' && c.target) {
-      c.timer += dt;
-      let goal;
-      if (c.target.mode === 'pick') {
-        const e = c.target.ent, p = this.pos(e); gx = p.x; gz = p.z;
-        goal = p.y + e.hh + 0.12 + ROPE;
-      } else {
-        const surf = this.surfaceY(c.ax, c.az, c);
-        goal = surf + 0.08 + 2 * c.carry.ent.hh + 0.1 + ROPE;
-      }
+      c.timer += dt; let goal;
+      if (T.mode === 'pick') { const e = T.ent, p = this.pos(e); gx = p.x; gz = p.z; goal = p.y + e.hh + 0.12 + ROPE; }
+      else goal = this.surfaceY(c.ax, c.az, c) + 0.06 + 2 * c.carry.ent.hh + 0.1 + ROPE;
       gy = Math.max(goal, 0.6 + ROPE);
-      if (Math.abs(c.ay - gy) < 0.03 && (this.swing(c) < 0.12 || c.timer > 4)) {
-        if (c.target.mode === 'pick') this.attach(c, c.target.ent); else this.release(c);
+      if (Math.abs(c.ay - gy) < 0.05 && (this.swing(c) < 0.3 || c.timer > 1.2)) {
+        if (T.mode === 'pick') this.attach(c, T.ent); else this.release(c);
         c.target = null; c.phase = 'raise';
       }
-    } else if (c.phase === 'raise') { gy = CRUISE_Y; if (c.ay >= CRUISE_Y - 0.02) c.phase = 'idle'; }
-    // move anchor: vertical first while low, horizontal at cruise
-    const dy = gy - c.ay; c.ay += Math.sign(dy) * Math.min(Math.abs(dy), 4.5 * dt);
-    const dx = gx - c.ax, dz = gz - c.az, dd = Math.hypot(dx, dz), ACC = 9;
-    const vmax = c.phase === 'fly' ? 7 : 1.5, want = Math.min(vmax, Math.sqrt(2 * ACC * 0.8 * dd));
+    } else if (c.phase === 'raise') { gy = CRUISE_Y; if (c.ay >= CRUISE_Y - 0.05) c.phase = 'idle'; }
+    // move the bird: quick acceleration, eases into its stop
+    const dy = gy - c.ay; c.ay += Math.sign(dy) * Math.min(Math.abs(dy), 12 * dt);
+    const dx = gx - c.ax, dz = gz - c.az, dd = Math.hypot(dx, dz), ACC = 32;
+    const vmax = c.phase === 'lower' ? 6 : 16, want = Math.min(vmax, Math.sqrt(2 * ACC * 0.85 * dd));
     const tvx = dd > 1e-4 ? dx / dd * want : 0, tvz = dd > 1e-4 ? dz / dd * want : 0;
     const dvx = tvx - c.vx, dvz = tvz - c.vz, dv = Math.hypot(dvx, dvz), lim = ACC * dt;
     if (dv > lim) { c.vx += dvx / dv * lim; c.vz += dvz / dv * lim; } else { c.vx = tvx; c.vz = tvz; }
-    if (dd < 0.02 && want < 0.2) { c.ax = gx; c.az = gz; c.vx = c.vz = 0; } else { c.ax += c.vx * dt; c.az += c.vz * dt; }
+    if (dd < 0.03 && want < 0.4) { c.ax = gx; c.az = gz; c.vx = c.vz = 0; } else { c.ax += c.vx * dt; c.az += c.vz * dt; }
     if (dd > 0.2) c.heading = Math.atan2(dx, dz);
     c.anchor.setNextKinematicTranslation({ x: c.ax, y: c.ay, z: c.az });
-    // magnet stabilizer: a gentle pull under the bird so loads can be placed precisely
-    if (c.phase === 'settle' || c.phase === 'lower') {
-      const m = c.magnet.translation(), v = c.magnet.linvel(), k = (c.magnet.mass() + (c.carry ? c.carry.ent.body.mass() : 0)) * dt;
-      c.magnet.applyImpulse({ x: (-(m.x - c.ax) * 8 - v.x * 3) * k, y: 0, z: (-(m.z - c.az) * 8 - v.z * 3) * k }, true);
-    }
+    // the magnet follows the bird with just a little sway (stiffer when placing a load)
+    const m = c.magnet.translation(), v = c.magnet.linvel(), k = (c.magnet.mass() + (c.carry ? c.carry.ent.body.mass() : 0)) * dt;
+    const stiff = c.phase === 'lower' ? 40 : 14, damp = c.phase === 'lower' ? 12 : 6;
+    c.magnet.applyImpulse({ x: (-(m.x - c.ax) * stiff - (v.x - c.vx) * damp) * k, y: 0, z: (-(m.z - c.az) * stiff - (v.z - c.vz) * damp) * k }, true);
+  }
+  // What's under (x,z)? Used to refuse out-of-order stacking before the crane lowers
+  stackCheck(e, x, z, c) {
+    if (e.type !== 'part') return null;
+    const skip = new Set([c.magnet.handle, e.body.handle]);
+    const hit = this.world.castRay(new RAPIER.Ray({ x, y: CRUISE_Y + 2, z }, { x: 0, y: -1, z: 0 }), 20, true, undefined, undefined, undefined, undefined,
+      col => !col.isSensor() && !skip.has(col.parent()?.handle));
+    const below = hit && this.entOfCollider(hit.collider);
+    if (!below || !['part', 'tank'].includes(below.type)) return null;
+    let ids;
+    if (below.type === 'tank') { if (below.team !== PLAYERS[c.pid].team) return "Can't stack on enemy tanks"; ids = [...below.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(p => p.id); }
+    else { const pile = this.piles.find(p => p.members.includes(below)); ids = pile ? pile.members.map(m => m.part) : [below.part]; }
+    return orderProblem(ids, e.part);
   }
   swing(c) { const m = c.magnet.translation(), v = c.magnet.linvel(); return Math.hypot(m.x - c.ax, m.z - c.az) + 0.3 * Math.hypot(v.x, v.y, v.z); }
   surfaceY(x, z, c) {
@@ -350,6 +388,8 @@ export class Game {
     return tk;
   }
   appendToTank(tk, p) {
+    const why = orderProblem([...tk.parts].sort((a, b) => a.lp[1] - b.lp[1]).map(q => q.id), p.part);
+    if (why) { if (!p.bumped) { this.msg('🚫 ' + why); p.bumped = true; } p.body.applyImpulse({ x: rand(-1, 1) * p.body.mass() * 2, y: p.body.mass() * 1.5, z: rand(-1, 1) * p.body.mass() * 2 }, true); return; }
     const inv = yawQuat(tk.yaw).invert(), t = p.body.translation(), r = p.body.rotation();
     const lp = V(t.x, t.y, t.z).sub(V(tk.x, tk.y0, tk.z)).applyQuaternion(inv), lq = inv.clone().multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w));
     this.remove(p);
@@ -366,7 +406,7 @@ export class Game {
     const [w, h, d] = PARTS[p.id].size, lq = new THREE.Quaternion(...p.lq);
     this.cuboid(tk.body, w, h, d, { ox: p.lp[0], oy: p.lp[1], oz: p.lp[2], q: lq });
     const pm = M.partMesh(p.id, tk.team === 'black'); pm.position.set(...p.lp); pm.quaternion.copy(lq);
-    pm.traverse(o => o.userData.entId = tk.id); tk.mesh.add(pm);
+    pm.traverse(o => o.userData.entId = tk.id); tk.mesh.add(pm); if (pm.userData.spin) tk.spinners.push(pm.userData.spin);
     tk.topY = Math.max(tk.topY, p.lp[1] + h / 2); p.muzzleY = p.lp[1];
   }
   stackLocal(ids) {
@@ -381,7 +421,7 @@ export class Game {
     const ring = new THREE.Mesh(new THREE.RingGeometry(1.0, 1.15, 32), new THREE.MeshBasicMaterial({ color: 0xffe066, side: THREE.DoubleSide }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = -y0 + 0.03; ring.visible = false; mesh.add(ring);
     const tk = this.add({ type: 'tank', team, parts: [], body, mesh, ring, x, z, y0, yaw, topY: 0, stats: a, hp: a.maxHp * hpMul, maxHp: a.maxHp * hpMul,
-      xp: 0, dirty: false, path: [], order: null, think: 0, repath: 0, hh: y0, stuckT: 0 });
+      xp: 0, dirty: false, path: [], order: null, queue: [], spinners: [], think: 0, repath: 0, hh: y0, stuckT: 0 });
     for (const p of parts) { tk.parts.push(p); this.addPartToTank(tk, p); }
     const wIdx = tk.parts.filter(p => PARTS[p.id].cat === 'weapon');
     tk.cd = wIdx.map(() => rand(0, 0.6)); tk.muzzles = wIdx.map(p => p.muzzleY);
@@ -421,10 +461,16 @@ export class Game {
     if (cell === 'q') { sp *= 0.35; this.damage(tk, 4 * dt, null); if (tk.dead) return; }
     if (tk.team === 'black') this.enemyThink(tk, dt);
     const o = tk.order;
-    if (o?.type === 'move') { if (!this.drive(tk, sp, dt)) tk.order = null; }
+    if (o?.type === 'move') { if (!this.drive(tk, sp, dt)) this.nextOrder(tk); }
+    else if (o?.type === 'patrol') {
+      if (!this.drive(tk, sp, dt)) {
+        if (tk.queue.length) this.nextOrder(tk);
+        else { o.i = (o.i + 1) % o.pts.length; const p = o.pts[o.i]; tk.path = this.nav.findPath(tk.x, tk.z, p.x, p.z); }
+      }
+    }
     else if (o?.type === 'attack') {
       const tg = o.target;
-      if (tg.dead) { tk.order = null; tk.path = []; }
+      if (tg.dead) this.nextOrder(tk);
       else {
         const r = st.weapons.length ? Math.min(...st.weapons.map(w => w.range)) + st.rangeBonus : 1.5;
         if (this.rangeTo(tk, tg) > r - 0.4) {
@@ -588,6 +634,8 @@ export class Game {
         const t = e.body.translation(), r = e.body.rotation();
         e.mesh.position.set(t.x, t.y - (e.sinkT || 0) * 0.15, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w);
       } else if (e.type === 'wall') { const t = e.body.translation(), r = e.body.rotation(); e.mesh.position.set(t.x, t.y, t.z); e.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
+      if (e.spin && e.type === 'part') e.spin.obj.rotation.y += e.spin.speed * dt * 0.3;
+      if (e.spinners) for (const sp of e.spinners) sp.obj.rotation.y += sp.speed * dt;
       if (e.type === 'receiver') { const k = 0.5 + 0.5 * Math.sin(this.t * 4); e.mesh.userData.light.intensity = 3 + k * 6; e.mesh.userData.eye.scale.setScalar(0.9 + k * 0.3); }
       if (e.hitT > 0) e.hitT -= dt;
     }

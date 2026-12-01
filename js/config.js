@@ -3,8 +3,8 @@
 
 export const W = 32, D = 24;          // map size in cells (1 cell = 1 world unit)
 export const HEIGHT_LIMIT = 6;        // max parts in one tank
-export const CRUISE_Y = 6.5;          // crane flying height
-export const ROPE = 1.6;              // crane rope length
+export const CRUISE_Y = 5.2;          // crane flying height
+export const ROPE = 1.2;              // crane rope length
 
 // ---- Terrain: built from rectangles so it's easy to edit ----
 // . grass  m mud (dirties tanks)  w water (washes)  q quicksand  R rock (blocks)
@@ -45,7 +45,12 @@ export const PARTS = {
   bcannon:  { cat: 'weapon', name: 'Black Cannon',    icon: '💣', size: [1.0, 0.45, 0.9], color: 0x1c1c1c, power: 2, dmg: 12, range: 6.5, cd: 1.6, black: true },
   plate:    { cat: 'armor',  name: 'Iron Plate',      icon: '🛡️', size: [1.4, 0.3, 1.2], color: 0x555a60, hp: 50, black: true },
 };
-export const CAT_COLOR = { treads: '#5a4632', engine: '#c9772b', radar: '#2f9289', weapon: '#b8453a', armor: '#7d8a7a' };
+// Category colors: every part wears a band of its category color, and badges/tooltips use the same colors
+export const CAT_COLOR = { treads: '#e0a83a', engine: '#ff7a1a', radar: '#2fd0e0', weapon: '#e8443a', armor: '#c3ccd4' };
+export const CAT_NAME = { treads: 'Treads', engine: 'Engine', radar: 'Radar', weapon: 'Weapon', armor: 'Armor' };
+// Build order (bottom to top). A part can't go on top of a higher-rank part.
+export const RANK = { treads: 0, engine: 1, radar: 2, weapon: 3, armor: 3 };
+export const BUILD_ORDER = 'Treads → Engine → Radar → Weapons/Armor';
 
 // Buildable wall (your tweak): made by the factory in Wall mode, sets solid once it sits still
 export const WALL = { size: [1.8, 1.4, 0.7], hp: 140, color: 0x9b9384 };

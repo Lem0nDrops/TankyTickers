@@ -1,7 +1,7 @@
 // Low-poly models built from primitives. Swap any of these for a loaded .glb later
 // (keep the same size so physics colliders still match).
 import * as THREE from 'three';
-import { PARTS, WALL, MAP, W, D, FACTORY } from './config.js';
+import { PARTS, WALL, MAP, W, D, FACTORY, CAT_COLOR } from './config.js';
 
 const matCache = new Map();
 export function mat(color, opts = {}) {
@@ -36,14 +36,23 @@ export function partMesh(id, enemy = false) {
     g.add(box(w, h, d, base));
     const pipe = cyl(0.08, 0.1, h * 0.8, dark); pipe.position.set(-w * 0.3, h * 0.7, -d * 0.25); g.add(pipe);
     g.add(at(box(w * 0.5, h * 0.12, d * 1.02, trim), 0, 0, 0));
+    const fly = new THREE.Group(); fly.position.set(w * 0.52, 0, 0); fly.rotation.z = Math.PI / 2;
+    const wheel = new THREE.Group(); fly.add(wheel);
+    wheel.add(cyl(h * 0.38, h * 0.38, 0.08, mat(0x3a3a3a), 12));
+    wheel.add(box(0.09, 0.1, h * 0.7, mat(0xe8d9b0))); g.add(fly);
+    g.userData.spin = { obj: wheel, axis: 'y', speed: 9 };
   } else if (p.cat === 'radar') {
     g.add(at(box(w, h * 0.55, d, base), 0, -h * 0.22, 0));
     if (id === 'owl') {
       const head = ball(w * 0.38, mat(0x8a6a44), 1); head.position.y = h * 0.22; g.add(head);
       for (const s of [-1, 1]) { const e = ball(0.07, mat(0xffe066, { emissive: 0x554400 })); e.position.set(s * 0.1, h * 0.28, w * 0.32); g.add(e); }
+      g.userData.look = head;
     } else {
-      const dish = new THREE.Mesh(new THREE.SphereGeometry(w * 0.45, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2.4), black ? mat(0x444444) : trim);
-      dish.material.side = THREE.DoubleSide; dish.rotation.x = -0.6; dish.position.y = h * 0.2; dish.castShadow = true; g.add(dish);
+      const mast = cyl(0.05, 0.05, h * 0.5, dark); mast.position.y = h * 0.2; g.add(mast);
+      const spinner = new THREE.Group(); spinner.position.y = h * 0.42;
+      const dish = new THREE.Mesh(new THREE.SphereGeometry(w * 0.5, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2.4), mat(black ? 0x444444 : 0xe8e2d0, { side: THREE.DoubleSide }));
+      dish.rotation.x = -1.1; dish.castShadow = true; spinner.add(dish); g.add(spinner);
+      g.userData.spin = { obj: spinner, axis: 'y', speed: 2.5 };
     }
   } else if (p.cat === 'weapon') {
     g.add(box(w, h, d, base));
@@ -54,6 +63,10 @@ export function partMesh(id, enemy = false) {
     g.add(box(w, h, d, base));
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const r = ball(0.06, trim); r.position.set(sx * w * 0.4, h * 0.5, sz * d * 0.4); g.add(r); }
   }
+  // category color band around the top edge so you can tell parts apart at a glance
+  const bandCol = black ? 0x9a1a1a : new THREE.Color(CAT_COLOR[p.cat]).getHex();
+  const band = box(w * 1.05, Math.max(0.07, h * 0.16), d * 1.05, mat(bandCol, { emissive: bandCol, emissiveIntensity: 0.35 }));
+  band.position.y = h / 2 - Math.max(0.07, h * 0.16) / 2 - 0.01; g.add(band);
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   return g;
 }
